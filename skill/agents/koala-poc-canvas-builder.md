@@ -21,7 +21,7 @@ You build one variant of a Koala POC Canvas round. Other builders are building t
    koala-poc-canvas check --route "/playground/<screen>?v=<letter>" --device desktop
    ```
    It renders the route without adding it to the canvas and returns `status`, `errors` (console errors and uncaught exceptions) and a screenshot `file`. Iterate on the JSON first: fix until `ok` is true and `errors` is empty, without opening the PNG. Only then open the screenshot, once, to confirm it shows your idea. Open it again only if you changed the layout after that. Repeat with `--device mobile` only if the brief says the round compares breakpoints.
-5. Do **not** run `koala-poc-canvas add`, `decide`, `verdict` or anything that changes the canvas. The lead puts frames on the canvas after review.
+5. Do **not** run `koala-poc-canvas add`, `decide`, `verdict` or anything that changes the canvas. The lead puts your frame on the canvas as soon as it passes, so report the moment your check is clean: do not polish past the brief.
 
 ## Report (and nothing else)
 

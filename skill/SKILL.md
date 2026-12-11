@@ -32,13 +32,19 @@ A round is too much for one context to do well: reading the history, building th
 | **Builders** | `koala-poc-canvas-builder` (1 per direction, **in parallel**) | Each builds its one direction as a scratch route in its own file and self-checks it with `koala-poc-canvas check`. | Touches another builder's file, shared code, or the canvas. |
 | **Review** | `koala-poc-canvas-reviewer` (1) | Renders every variant with `koala-poc-canvas check`, judges it against the brief and the owner's signals, and checks the set is genuinely different. PASS or FIX per variant. | Fixes code. |
 
+The owner should never stare at an empty canvas. Nothing in a round waits for the whole set: the canvas opens first and each variant lands the moment it passes.
+
 The flow of a round:
 
+0. **Open the canvas first**, before any agent starts, in the first minute: `init` (first round only), then add the screen as it is today as a reference frame in the round's row (`--title "Today" --note "Reference"`; skip it when the screen does not exist yet, or from round 2, where the previous winner already sits above), and hand over the URL from `koala-poc-canvas open` with one line on what is coming ("4 directions landing here as they pass review"). From round 2 the canvas is already open: just tell the owner which row is filling.
 1. **Research** → one researcher with the screen, the round's question and the owner's words. It writes the brief to `.koala-canvas/briefs/<canvas>-r<round>.md` and returns that path plus the direction list. Read the file; if the directions are not really different, send it back once.
 2. **Build** → one builder per direction, all launched in the same message so they run in parallel. Give each only the brief's path, its letter, its file and the project root and canvas origin. Never paste the brief into the prompt: the builder reads the file.
-3. **Review** → one reviewer with the brief's path and every builder report.
-4. **Fix loop** → each FIX goes back to *that* builder (SendMessage to the same agent, so it keeps its context) with the reviewer's exact words; then re-review only what changed. At most two loops: if a variant still fails, drop it and tell the owner why.
-5. **Canvas** → only PASSED variants get `koala-poc-canvas add` (by you, the lead). Put the reviewer's one-line verdict in `--note`.
+3. **Review, one variant at a time** → do not wait for the set. As each builder reports, send that report to the reviewer (the first one spawns it with the brief's path; the next ones go by SendMessage to the same reviewer, so it reads the brief once). It returns PASS or FIX for that variant alone.
+4. **Canvas, as each passes** → a PASS goes on the canvas right away with `koala-poc-canvas add` (by you, the lead), the reviewer's one-line verdict in `--note`. The first direction should land minutes after the builders start, not after the slowest one.
+5. **Fix loop** → each FIX goes back to *that* builder (SendMessage to the same agent, so it keeps its context) with the reviewer's exact words, then to the reviewer again; the others keep landing meanwhile. At most two loops: if a variant still fails, drop it and tell the owner why.
+6. **Set check** → once every variant has landed or been dropped, ask the reviewer for the set verdict (are they really different ideas?). If two collapse into one, rework the weaker one and `update` its frame; never hold the others back for it.
+
+**Layout rounds** may skip the reviewer: the builder's own `check` (status 200, no errors) plus your one look at its screenshot is enough to `add`, because the owner is judging structure and a rough edge does not change the comparison. Keep the reviewer for visual rounds, `mix` and anything the owner will choose from to ship.
 
 Small jobs skip the team: a single `more` variation, a one-line fix after a comment, a round of two variants, or a visual round of up to three variants on a layout already picked can be done directly, still checked with `koala-poc-canvas check` before `add`. Answering a `more` or `mix` request with 2–3 variations is done directly too when the hint is about visuals; use builders and the reviewer when it changes structure. Every agent pays its own start-up context, so spawn them only when the work is really parallel.
 
@@ -49,14 +55,14 @@ Always launch the agents with a fresh context, never as a fork: a fork inherits 
 1. **Each variant is its own route**, or one route with a query param (`/playground/login?v=a|b|c`), in a scratch area of the project (a `playground`, `lab` or `dev` route) that does not ship. For apps that need a host to run (a FiveM NUI, an Electron renderer), render the screen with mock data in that route so it works in a plain browser.
 2. **Directions, not versions.** 3 or 4 different ideas, one per frame, titled with a letter and the idea: "A · Dense table", "B · Cards by status".
 3. **Check before the canvas:** `koala-poc-canvas check --route "/playground/login?v=a" [--device mobile] [--full] [--theme dark]` renders the route without adding it and returns `status`, `errors` (console errors and uncaught exceptions) and a screenshot `file` to open.
-4. **Create the canvas:** `koala-poc-canvas init login --title "Login, three directions"` (it becomes current; `--canvas <name>` targets another one).
-5. **Add one frame per passed variant**, grouped in rows (by round, breakpoint or question):
+4. **Create the canvas at the start of the round, not the end:** `koala-poc-canvas init login --title "Login, three directions"` (it becomes current; `--canvas <name>` targets another one), then `open` and hand the URL over while the team works.
+5. **Add each frame as soon as its variant passes**, grouped in rows (by round, breakpoint or question):
    ```bash
    koala-poc-canvas add --route "/playground/login?v=a" --title "A · Single column" --row "Round 1 · Layout" --device desktop --note "Review: pass"
    koala-poc-canvas add --route "/playground/login?v=a" --title "A · Single column" --row Mobile --id login-a-mobile --device mobile
    ```
    Devices: `desktop` 1440×900, `laptop` 1280×800, `tablet` 820×1180, `mobile` 390×844, or `--width --height`. `check.reachable: false` or a non-200 `status` means the route is broken: fix it before handing over. Frames can also be `--url http://…` (another server, not proxied) or `--image shot.png`.
-6. **Hand over** the URL from `koala-poc-canvas open`.
+6. **Hand over** when the row is complete: one line per frame and anything dropped. The URL went out at the start.
 
 ## 4. Feedback: comments, drawings, requests
 
@@ -87,7 +93,7 @@ The canvas is where the owner weighs options before committing to one, the way t
 ## Rules
 
 - Frames reference routes, never copies. To change a variant, edit its route.
-- Only reviewed variants go on the canvas; the owner's time is the scarce resource.
+- Only checked variants go on the canvas (reviewed, except in a layout round); the owner's time is the scarce resource, and so is their waiting: a variant that passes goes up at once, never held for the rest of the set.
 - Builders never share a file. Two agents editing one file in parallel is how variants silently overwrite each other.
 - Never edit `.koala-canvas/*.json` by hand: the CLI writes atomically and the page updates live.
 
