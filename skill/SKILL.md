@@ -99,7 +99,7 @@ The owner chooses how to look at the frames (the switch at the top right, or **S
 - `koala-poc-canvas view one [--frame F | --row R]`: one frame fills the view, live, and ←/→ step through every frame row by row.
 - `koala-poc-canvas view` prints the current mode, pair and frame; `context` includes it as `view`.
 
-Open a canvas straight in the slider when the round is a comparison ("compare before and after"): add the frames, run `view slider --pair <before>,<after>`, then hand over the URL. Comments and drawings made in the slider belong to the side under the pointer, in one by one to the frame shown, and read the same as any other (`frameId`).
+**Comparisons (before/after, ours vs a reference, A vs B):** one row per question, named for it, holding exactly the two frames, "before" or the reference first, **at the same size** (same `--device` or `--width --height`) so the slider overlays them pixel for pixel. Then open the canvas straight in the slider: `view slider --row "<question>"` (or `--pair <before>,<after>`), and hand over the URL. The owner steps through the questions with ↑/↓ and marks verdicts on each side. Prefer frames served through the canvas (`--route`) for both sides: a `--url` frame on another origin works but does not scroll in step. Comments and drawings made in the slider belong to the side under the pointer, in one by one to the frame shown, and read the same as any other (`frameId`).
 
 ## Rules
 
