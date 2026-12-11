@@ -8,12 +8,14 @@ import {
   type CanvasInkColor,
   type CanvasInkTool,
   nextContext,
+  nextView,
   resizeFrame,
   shortId,
   type CanvasCommentTarget,
   type CanvasRequestKind,
   type CanvasState,
   type CanvasVerdict,
+  type CanvasViewMode,
 } from "./model"
 
 export type CanvasOp =
@@ -56,6 +58,7 @@ export type CanvasOp =
       target?: CanvasCommentTarget
       url?: string
     }
+  | { op: "view"; mode: CanvasViewMode; pair?: string[] | null; frame?: string | null }
   | { op: "drawing.delete"; ids: string[] }
   | { op: "drawing.clear"; frameId?: string | null }
 
@@ -73,6 +76,10 @@ export function mutateCanvas(draft: CanvasState, body: CanvasOp, stamp: string):
   switch (body.op) {
     case "context": {
       draft.context = nextContext(draft.context, body) ?? draft.context
+      return created
+    }
+    case "view": {
+      draft.view = nextView(draft, body, stamp)
       return created
     }
     case "comment.add": {

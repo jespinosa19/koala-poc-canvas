@@ -158,6 +158,63 @@ export interface CanvasContext {
   updatedAt: string | null
 }
 
+/**
+ * How the owner looks at the frames. `canvas`: every frame laid out in rows. `slider`: two frames
+ * overlaid at the same size with a divider to drag (before/after); `pair` is [left, right], and
+ * without one the page takes the first two frames of the selected row (or of the first row that has
+ * two). `single`: one frame fills the view and ←/→ step through the rest; `frame` is the one shown.
+ */
+export type CanvasViewMode = "canvas" | "slider" | "single"
+
+export const VIEW_MODES: readonly CanvasViewMode[] = ["canvas", "slider", "single"]
+
+export interface CanvasView {
+  mode: CanvasViewMode
+  pair?: [string, string]
+  frame?: string
+  updatedAt: string
+}
+
+export interface ViewChange {
+  mode: CanvasViewMode
+  pair?: string[] | null
+  frame?: string | null
+}
+
+/**
+ * The view after a change, checked against the frames. A pair or frame that is not given keeps the
+ * current one (so switching modes back and forth remembers both); null clears it.
+ */
+export function nextView(state: CanvasState, change: ViewChange, stamp: string): CanvasView {
+  if (!VIEW_MODES.includes(change.mode)) throw new Error(`Unknown view "${change.mode}": use ${VIEW_MODES.join(", ")}`)
+  const has = (id: string) => state.frames.some((frame) => frame.id === id)
+  const current = state.view
+  const next: CanvasView = { mode: change.mode, updatedAt: stamp }
+  let pair = change.pair === undefined ? current?.pair : change.pair
+  if (pair) {
+    if (!Array.isArray(pair) || pair.length !== 2) throw new Error("A slider pair is two frames")
+    const [left, right] = pair.map(String)
+    for (const id of [left, right]) if (!has(id)) throw new Error(`No frame "${id}"`)
+    if (left === right) throw new Error("A slider pair needs two different frames")
+    next.pair = [left, right]
+  }
+  const frame = change.frame === undefined ? current?.frame : change.frame
+  if (frame) {
+    if (!has(frame)) throw new Error(`No frame "${frame}"`)
+    next.frame = frame
+  }
+  return next
+}
+
+/** The view without a frame that is gone. */
+export function viewWithout(view: CanvasView | undefined, id: string): CanvasView | undefined {
+  if (!view) return view
+  const next = { ...view }
+  if (next.pair?.includes(id)) delete next.pair
+  if (next.frame === id) delete next.frame
+  return next
+}
+
 export interface CanvasState {
   version: 1
   name: string
@@ -168,6 +225,7 @@ export interface CanvasState {
   requests?: CanvasRequest[]
   decisions?: CanvasDecision[]
   drawings?: CanvasDrawing[]
+  view?: CanvasView
   context: CanvasContext
   createdAt: string
   updatedAt: string

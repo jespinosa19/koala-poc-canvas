@@ -55,6 +55,8 @@ A round answers one question. Layout first, then visual.
 | **Requests** | you | *More like this* on a frame, *Mix* across two or more, *Choose this* to decide. |
 | **Decision** | agent | `decide` records the winner and the reason in your words. The other frames freeze into images. |
 
+Side by side isn't the only way to look. The switch at the top right (or **S** and **O**) shows two frames overlaid with a **slider** you drag, for before/after and pixel-close variants, or **one by one**, a frame at a time. Comments and drawings work the same in every mode, and an agent can open a canvas straight in one with `view`.
+
 <p align="center"><img src="docs/media/decision.png" alt="A decided row: A picked, the other four frozen and struck through, with the reason next to the row title" width="100%"></p>
 
 Frames reference routes, never copies. Edit the route and the frame hot-reloads.
@@ -100,6 +102,7 @@ Every command prints JSON, so agents can read it. Run them from the project root
 | Command | Does |
 | --- | --- |
 | `context` | What you have selected or focused right now. "This one" means this. |
+| `view [canvas\|slider\|one]` | How the frames are shown: in rows, two overlaid with a divider (`--pair A,B` or `--row R`; before/after) or one at a time (`--frame F`). No mode prints the current one. |
 | `comments [--all] [--frame F]` | Open comments, with the element under each pin (`selector` and text). |
 | `comments reply <id> "text"` · `resolve <id> --note N` · `reopen <id>` | Answers, closes or reopens a comment. |
 | `drawings [--frame F] [--points]` | What you drew: tool, colour, bounds, the element under it (for an arrow, under its head), nearby comments and a plain description. |
@@ -126,6 +129,8 @@ Every command prints JSON, so agents can read it. Run them from the project root
 | **1**–**5** · **E** | In Draw: pen, marker, arrow, box, circle · eraser |
 | **P** · **M** · **X** | Pick · Maybe · Out on the selection |
 | **F** or double-click | Focus a frame (it becomes interactive). **Esc** goes back, **←/→** step. |
+| **S** | Slider: two frames overlaid with a divider (a row's first two, the two selected, or *Compare with…* on a frame). **←/→** move it, **B** flips to one side, **↑/↓** change row. |
+| **O** | One by one: a frame fills the view, **←/→** step, the strip jumps. **Esc** goes back to the canvas. |
 | **⇧1** | Fit everything |
 | **Ctrl/⌘ Z** | Undo the last drawing |
 | Wheel · Ctrl/⌘ + wheel or pinch · Space + drag | Pan · zoom · pan |
@@ -175,7 +180,7 @@ koala-poc-canvas skill
 
 After a change in `src/`, `npm run build` reaches every project. `npm run typecheck` checks types.
 
-- `src/client/`: the canvas UI (React). `canvas-ink.tsx` is the Draw tool; `canvas-toolbar.tsx` the floating bars.
+- `src/client/`: the canvas UI (React). `canvas-ink.tsx` is the Draw tool; `canvas-toolbar.tsx` the floating bars; `canvas-views.tsx` the view modes (switch, slider divider, frame picker, one-by-one strip).
 - `src/store.ts`: the `.koala-canvas/<canvas>.json` state. Fields added later are optional, so old canvases keep loading.
 - `src/ops-core.ts` · `src/ops.ts`: the operations the page sends.
 - `src/server.ts`: serves the UI at `/__canvas/`, its API at `/__canvas/api`, and proxies everything else to `--target`.

@@ -5,8 +5,11 @@ import {
   ArrowClockwise,
   ArrowSquareOut,
   ArrowUUpLeft,
+  ArrowsLeftRight,
+  CaretDown,
   CaretLeft,
   CaretRight,
+  CaretUp,
   ChatCircle,
   ChatsCircle,
   CornersIn,
@@ -17,6 +20,8 @@ import {
   PencilSimple,
   Plus,
   Question,
+  Slideshow,
+  SquareSplitHorizontal,
   Star,
   X,
 } from "koala-icons"
@@ -30,6 +35,8 @@ import type {
   CanvasRequestKind,
   CanvasState,
   CanvasVerdict,
+  CanvasView,
+  CanvasViewMode,
 } from "../store"
 import {
   Toolbar,
@@ -68,8 +75,19 @@ import {
 } from "./canvas-ink"
 import { RequestButton, VERDICT_LABEL } from "./canvas-requests"
 import { useCamera } from "./use-camera"
+import { FilmStrip, FramePicker, PickerButton, SliderDivider, ViewSwitch, VIEW_LABEL } from "./canvas-views"
 
 type Tool = "move" | "comment" | "draw"
+type InsetKind = "canvas" | "focus" | "slider" | "single"
+type Pair = [string, string]
+
+/** The divider moves this much of the pair's width per arrow key (Shift: a quarter). */
+const SPLIT_STEP = 0.05
+/** A view the page sent is ignored when it comes back on the stream within this window. */
+const VIEW_ECHO_MS = 4000
+
+const viewKeyOf = (mode: CanvasViewMode, pair: Pair | null | undefined, frame: string | null | undefined) =>
+  JSON.stringify([mode, pair ?? null, frame ?? null])
 type Undo = { kind: "added"; ids: string[] } | { kind: "removed"; drawings: CanvasDrawing[] }
 type Scroll = { x: number; y: number }
 type Area = { x: number; y: number; width?: number; height?: number }
@@ -91,7 +109,7 @@ const isTyping = (target: EventTarget | null) => {
 const DOUBLE_CLICK_MS = 350
 
 /** Keys the canvas takes back from a frame's page when you are not typing in it. */
-const FRAME_KEYS = new Set(["c", "v", "d", "p", "m", "x", "f"])
+const FRAME_KEYS = new Set(["c", "v", "d", "p", "m", "x", "f", "s", "o"])
 /** With Cmd/Ctrl: zoom and undo stay the canvas's, never the browser's. */
 const MOD_KEYS = new Set(["=", "+", "-", "0", "z"])
 /** Arrows step between frames from a live, merely selected frame; in Focus they scroll the page. */
@@ -217,6 +235,9 @@ const FrameView = React.memo(function FrameView({
   lifted,
   reloadKey,
   shield,
+  hidden = false,
+  clip,
+  above = false,
   onFrameLoad,
   onHover,
 }: {
@@ -228,21 +249,27 @@ const FrameView = React.memo(function FrameView({
   lifted: boolean
   reloadKey: number
   shield: React.ReactNode
+  /** Out of the current view (Slider, One by one): kept mounted, so the page never reloads. */
+  hidden?: boolean
+  /** The slider's side: a CSS clip-path in the frame's own pixels. */
+  clip?: string
+  above?: boolean
   onFrameLoad: (id: string, element: HTMLIFrameElement) => void
   onHover: (id: string, inside: boolean) => void
 }) {
   return (
     <div
       data-frame={frame.id}
+      aria-hidden={hidden || undefined}
       // On the frame itself, not its shield: a live frame has no shield, and the hover must still
       // end when the pointer leaves it, or the deselected frame kept a stale hover ring.
       onPointerEnter={() => onHover(frame.id, true)}
       onPointerLeave={() => onHover(frame.id, false)}
-      style={{ left: frame.left, top: frame.top, width: frame.width, height: frame.height }}
+      style={{ left: frame.left, top: frame.top, width: frame.width, height: frame.height, clipPath: clip, zIndex: above ? 1 : undefined }}
       className={cn(
         "absolute overflow-clip rounded-[3px] bg-background ring-1 ring-(--canvas-stroke) transition-[opacity,box-shadow] duration-base ease-out",
         lifted ? "shadow-2xl" : "shadow-[0_1px_2px_0_oklch(0_0_0/0.25),0_8px_24px_-6px_oklch(0_0_0/0.45)]",
-        dimmed ? "opacity-30" : out && "opacity-45",
+        hidden ? "pointer-events-none invisible opacity-0" : dimmed ? "opacity-30" : out && "opacity-45",
       )}
     >
       {frame.kind === "image" ? (
@@ -342,6 +369,13 @@ export function CanvasBoard({
   const [inkDraft, setInkDraft] = React.useState<InkStroke | null>(null)
   const [undoStack, setUndoStack] = React.useState<Undo[]>([])
   const [erasing, setErasing] = React.useState<string[]>([])
+  // The view mode, the slider's pair ([left, right]) and where its divider sits (0 = all right
+  // frame, 1 = all left frame). The mode and the pair live in the canvas state, so an agent can set
+  // them and a reload keeps them; the divider stays in the page.
+  const [mode, setMode] = React.useState<CanvasViewMode>(initial.view?.mode ?? "canvas")
+  const [pairIds, setPairIds] = React.useState<Pair | null>(initial.view?.pair ?? null)
+  const [split, setSplit] = React.useState(0.5)
+  const [sliding, setSliding] = React.useState(false)
 
   const viewportRef = React.useRef<HTMLDivElement>(null)
   const frameEls = React.useRef(new Map<string, HTMLIFrameElement>())
@@ -350,8 +384,18 @@ export function CanvasBoard({
   const placedOnce = React.useRef(false)
   const escapeRef = React.useRef<() => void>(() => {})
   const keyRef = React.useRef<(event: KeyboardEvent, fromFrame: boolean) => void>(() => {})
-  const interactiveRef = React.useRef<string | null>(null)
-  const focusedRef = React.useRef<string | null>(null)
+  const interactiveRef = React.useRef(new Set<string>())
+  // Frames whose page scrolls under the wheel instead of the canvas panning: the focused one, or
+  // both sides of the slider.
+  const ownsScrollRef = React.useRef(new Set<string>())
+  const modeRef = React.useRef<CanvasViewMode>(mode)
+  // Which arrow keys a live frame hands to the canvas, and the slider's scroll sync.
+  const frameArrowRef = React.useRef<(id: string, key: string) => boolean>(() => false)
+  const scrollSyncRef = React.useRef<(id: string, win: Window) => void>(() => {})
+  const beforeMode = React.useRef<Camera | null>(null)
+  const sentViews = React.useRef(new Map<string, number>())
+  const syncedAt = React.useRef<Record<string, number>>({})
+  const applyViewRef = React.useRef<(view: CanvasView | undefined, instant?: boolean) => void>(() => {})
   const selectRef = React.useRef<(id: string, additive: boolean) => void>(() => {})
   const zoomAtRef = React.useRef<(factor: number, sx: number, sy: number) => void>(() => {})
   // Per frame: the page it shows now (pageKey), a page it was sent to (Back, Reload, a comment
@@ -384,8 +428,48 @@ export function CanvasBoard({
         : state.frames,
     [resize, state.frames],
   )
-  const layout = React.useMemo(() => layoutFrames(frames), [frames])
+  const baseLayout = React.useMemo(() => layoutFrames(frames), [frames])
+  /** The slider's pair: the one chosen, or the first two frames of the selected row (or the first row with two). */
+  const defaultPair = React.useCallback(
+    (row?: string): Pair | null => {
+      const rows = baseLayout.rows.map((item) => item.row)
+      for (const name of row ? [row, ...rows.filter((item) => item !== row)] : rows) {
+        const items = baseLayout.frames.filter((frame) => frame.row === name)
+        if (items.length >= 2) return [items[0].id, items[1].id]
+      }
+      return baseLayout.frames.length >= 2 ? [baseLayout.frames[0].id, baseLayout.frames[1].id] : null
+    },
+    [baseLayout],
+  )
+  const validPair = React.useCallback(
+    (ids: readonly string[] | null | undefined): ids is Pair =>
+      Boolean(ids && ids.length === 2 && ids[0] !== ids[1] && ids.every((id) => baseLayout.frames.some((frame) => frame.id === id))),
+    [baseLayout.frames],
+  )
+  const pair = React.useMemo<Pair | null>(
+    () => (validPair(pairIds) ? pairIds : defaultPair(baseLayout.frames.find((frame) => frame.id === selected)?.row)),
+    [baseLayout.frames, defaultPair, pairIds, selected, validPair],
+  )
+  const sliderOn = mode === "slider" && Boolean(pair)
+  // In the slider the right frame sits on the left one's spot; every other frame keeps its place
+  // (hidden), so going back to the canvas moves nothing and reloads nothing.
+  const layout = React.useMemo(() => {
+    if (!sliderOn || !pair) return baseLayout
+    const left = baseLayout.frames.find((frame) => frame.id === pair[0])!
+    return {
+      ...baseLayout,
+      frames: baseLayout.frames.map((frame) => (frame.id === pair[1] ? { ...frame, left: left.left, top: left.top } : frame)),
+    }
+  }, [baseLayout, pair, sliderOn])
   const frameById = React.useMemo(() => new Map(layout.frames.map((frame) => [frame.id, frame])), [layout.frames])
+  const pairFrames = sliderOn && pair ? ([frameById.get(pair[0])!, frameById.get(pair[1])!] as const) : null
+  const pairWidth = pairFrames ? Math.max(pairFrames[0].width, pairFrames[1].width) : 0
+  const pairHeight = pairFrames ? Math.max(pairFrames[0].height, pairFrames[1].height) : 0
+  /** The divider, in the pair's own pixels from its left edge. */
+  const splitX = split * pairWidth
+  /** Whether a frame is part of what the current view shows. */
+  const shownIn = (id: string | null) =>
+    mode === "canvas" ? true : mode === "slider" ? Boolean(id && pair?.includes(id)) : id === focused
   const numberOf = React.useCallback(
     (id: string) => state.comments.findIndex((comment) => comment.id === id) + 1,
     [state.comments],
@@ -441,12 +525,16 @@ export function CanvasBoard({
   }, [])
 
   const inset = React.useCallback(
-    (focusMode = false): Inset => ({
-      top: focusMode ? 64 : 152,
-      bottom: 88,
-      left: focusMode ? 32 : 48,
-      right: (panelOpen ? 344 : 0) + (focusMode ? 32 : 48),
-    }),
+    (kind: InsetKind = "canvas"): Inset => {
+      const tight = kind === "focus" || kind === "single"
+      return {
+        // The slider has its bar and the two side labels above the pair; One by one its strip below.
+        top: kind === "canvas" ? 152 : kind === "slider" ? 116 : 64,
+        bottom: kind === "single" ? 156 : 88,
+        left: tight ? 32 : 48,
+        right: (panelOpen ? 344 : 0) + (tight ? 32 : 48),
+      }
+    },
     [panelOpen],
   )
 
@@ -461,13 +549,25 @@ export function CanvasBoard({
   )
 
   const fitFrame = React.useCallback(
-    (id: string, focusMode = false) => {
+    (id: string, kind: InsetKind = "canvas", instant = false) => {
       const frame = frameById.get(id)
       const rect = viewportRef.current?.getBoundingClientRect()
       if (!frame || !rect) return
-      flyTo(fitCamera({ x: frame.left, y: frame.top, width: frame.width, height: frame.height }, rect, inset(focusMode), 1))
+      flyTo(fitCamera({ x: frame.left, y: frame.top, width: frame.width, height: frame.height }, rect, inset(kind), 1), instant)
     },
     [flyTo, frameById, inset],
+  )
+
+  /** The slider's pair fills the view: both frames start at the left one's corner. */
+  const fitPair = React.useCallback(
+    (ids: Pair, instant = false) => {
+      const [left, right] = ids.map((id) => baseLayout.frames.find((frame) => frame.id === id))
+      const rect = viewportRef.current?.getBoundingClientRect()
+      if (!left || !right || !rect) return
+      const box = { x: left.left, y: left.top, width: Math.max(left.width, right.width), height: Math.max(left.height, right.height) }
+      flyTo(fitCamera(box, rect, inset("slider"), 1), instant)
+    },
+    [baseLayout.frames, flyTo, inset],
   )
 
   const focusFrame = React.useCallback(
@@ -477,9 +577,90 @@ export function CanvasBoard({
       setFocused(id)
       setDraft(null)
       setActiveComment(null)
-      fitFrame(id, true)
+      fitFrame(id, modeRef.current === "single" ? "single" : "focus")
     },
     [cameraRef, fitFrame, focused],
+  )
+
+  /** Tell the server (and so the agents) how the owner is looking at the frames. */
+  const sendView = React.useCallback(
+    (next: CanvasViewMode, ids: Pair | null, frame: string | null) => {
+      const key = viewKeyOf(next, ids, frame)
+      const stamp = Date.now()
+      for (const [sent, at] of sentViews.current) if (stamp - at > VIEW_ECHO_MS) sentViews.current.delete(sent)
+      sentViews.current.set(key, stamp)
+      // An older `serve` doesn't know the op: the mode still works, it just isn't saved.
+      sendOp(apiBase, name, { op: "view", mode: next, pair: ids, frame }).catch(() => {})
+    },
+    [apiBase, name],
+  )
+
+  /**
+   * Switch the view. Leaving the canvas remembers its camera (the one before a Focus, if any) and
+   * coming back returns to it. `save: false` when the change came from the server.
+   */
+  const enterMode = React.useCallback(
+    (next: CanvasViewMode, options: { pair?: Pair | null; frame?: string | null; instant?: boolean; save?: boolean } = {}) => {
+      const { instant = false, save = true } = options
+      const current = modeRef.current
+      if (current === "canvas" && next !== "canvas") beforeMode.current = beforeFocus.current ?? cameraRef.current
+      setDraft(null)
+      setActiveComment(null)
+      setGroup([])
+      let nextPair = validPair(options.pair) ? options.pair : pair
+      let nextFrame = options.frame !== undefined ? options.frame : focused
+      if (next === "canvas") {
+        setFocused(null)
+        beforeFocus.current = null
+        if (beforeMode.current) flyTo(beforeMode.current, instant)
+        else fitAll(instant)
+        beforeMode.current = null
+      } else if (next === "slider") {
+        if (!nextPair) {
+          toast("The slider needs two frames")
+          return
+        }
+        setPairIds(nextPair)
+        setFocused(null)
+        setSelected(null)
+        fitPair(nextPair, instant)
+      } else {
+        const id =
+          (nextFrame && frameById.has(nextFrame) ? nextFrame : null) ??
+          focused ??
+          selected ??
+          (current === "slider" ? pair?.[0] : null) ??
+          layout.frames[0]?.id ??
+          null
+        if (!id) {
+          toast("There are no frames to show")
+          return
+        }
+        nextFrame = id
+        setSelected(id)
+        setFocused(id)
+        fitFrame(id, "single", instant)
+      }
+      modeRef.current = next
+      setMode(next)
+      if (next !== "slider" && !validPair(pairIds)) nextPair = null
+      if (save) sendView(next, nextPair ?? null, nextFrame ?? null)
+    },
+    [cameraRef, fitAll, fitFrame, fitPair, flyTo, focused, frameById, layout.frames, pair, pairIds, selected, sendView, validPair],
+  )
+
+  /** The slider moves to the previous or next row that has two frames. */
+  const stepRow = React.useCallback(
+    (direction: 1 | -1) => {
+      const rows = baseLayout.rows
+        .map((row) => baseLayout.frames.filter((frame) => frame.row === row.row))
+        .filter((items) => items.length >= 2)
+      if (!rows.length) return
+      const at = rows.findIndex((items) => items.some((frame) => frame.id === pair?.[0]))
+      const next = rows[(at + direction + rows.length) % rows.length]
+      enterMode("slider", { pair: [next[0].id, next[1].id] })
+    },
+    [baseLayout, enterMode, pair],
   )
 
   const exitFocus = React.useCallback(() => {
@@ -495,13 +676,16 @@ export function CanvasBoard({
       const from = focused ?? selected
       const index = from ? ids.indexOf(from) : -1
       const next = ids[(index + direction + ids.length) % ids.length]
-      if (focused) focusFrame(next)
+      if (modeRef.current === "single") {
+        focusFrame(next)
+        sendView("single", validPair(pairIds) ? pairIds : null, next)
+      } else if (focused) focusFrame(next)
       else {
         setSelected(next)
         fitFrame(next)
       }
     },
-    [fitFrame, focusFrame, focused, layout.frames, selected],
+    [fitFrame, focusFrame, focused, layout.frames, pairIds, selected, sendView, validPair],
   )
 
   React.useEffect(() => {
@@ -527,18 +711,37 @@ export function CanvasBoard({
   React.useEffect(() => {
     if (placedOnce.current || !view.width) return
     placedOnce.current = true
+    let saved: Camera | null = null
     try {
-      const saved = localStorage.getItem(`koala-canvas:${name}:camera`)
-      if (saved) {
-        const camera = JSON.parse(saved) as Camera
-        if ([camera.x, camera.y, camera.z].every(Number.isFinite)) {
-          flyTo(camera, true)
-          return
-        }
+      const stored = localStorage.getItem(`koala-canvas:${name}:camera`)
+      if (stored) {
+        const camera = JSON.parse(stored) as Camera
+        if ([camera.x, camera.y, camera.z].every(Number.isFinite)) saved = camera
       }
     } catch {}
-    fitAll(true)
-  }, [fitAll, flyTo, name, view.width])
+    const start = initial.view
+    if (start && start.mode !== "canvas") {
+      // Opened straight in Slider or One by one: the canvas camera waits for the way back.
+      beforeMode.current = saved
+      applyViewRef.current(start, true)
+      return
+    }
+    if (saved) flyTo(saved, true)
+    else fitAll(true)
+  }, [fitAll, flyTo, initial.view, name, view.width])
+
+  React.useLayoutEffect(() => {
+    applyViewRef.current = (next, instant = false) => {
+      const target = next ?? { mode: "canvas" as const, updatedAt: "" }
+      enterMode(target.mode, {
+        pair: target.pair ?? null,
+        frame: target.frame ?? null,
+        instant,
+        save: false,
+      })
+      if (target.pair) setPairIds(target.pair)
+    }
+  })
 
   React.useEffect(() => {
     if (!placedOnce.current) return
@@ -551,6 +754,7 @@ export function CanvasBoard({
   }, [apiBase, camera, name])
 
   const lastContext = React.useRef({ selection: "", viewport: "" })
+  const lastViewKey = React.useRef(viewKeyOf(initial.view?.mode ?? "canvas", initial.view?.pair, initial.view?.frame))
 
   React.useEffect(() => {
     const timer = setTimeout(() => {
@@ -602,6 +806,14 @@ export function CanvasBoard({
         setFocused((current) => (current && ids.has(current) ? current : null))
         setActiveComment((current) => (current && comments.has(current) ? current : null))
         setGroup((current) => current.filter((id) => ids.has(id)))
+        // A view set elsewhere (an agent's `view` command) is followed; the echo of one this page
+        // just sent is not, or stepping quickly would jump back to an older frame.
+        const key = viewKeyOf(next.view?.mode ?? "canvas", next.view?.pair, next.view?.frame)
+        if (key !== lastViewKey.current) {
+          lastViewKey.current = key
+          const sent = sentViews.current.get(key)
+          if (!sent || Date.now() - sent > VIEW_ECHO_MS) applyViewRef.current(next.view)
+        }
       } catch {}
     }
     source.onerror = () => setConnected(false)
@@ -637,6 +849,7 @@ export function CanvasBoard({
     try {
       let raf = 0
       const onScroll = () => {
+        scrollSyncRef.current(id, win)
         cancelAnimationFrame(raf)
         raf = requestAnimationFrame(() => setScrolls((prev) => ({ ...prev, [id]: { x: win.scrollX, y: win.scrollY } })))
       }
@@ -675,8 +888,9 @@ export function CanvasBoard({
         const take = mod
           ? MOD_KEYS.has(key) && !event.shiftKey
           : FRAME_KEYS.has(key) ||
+            (key === "b" && modeRef.current === "slider") ||
             (event.shiftKey && (event.code === "Digit1" || event.code === "Digit2")) ||
-            (focusedRef.current !== id && ARROW_KEYS.has(event.key))
+            (ARROW_KEYS.has(event.key) && frameArrowRef.current(id, event.key))
         if (!take) return
         event.preventDefault()
         keyRef.current(event, true)
@@ -684,7 +898,7 @@ export function CanvasBoard({
       // Only the live frame may hold the keyboard. A frame that grabs focus on its own (autofocus,
       // a hot reload) hands it straight back.
       const onFocusIn = () => {
-        if (interactiveRef.current === id) return
+        if (interactiveRef.current.has(id)) return
         if (document.activeElement === element) reclaimFocus()
       }
       const toCanvas = (clientX: number, clientY: number) => {
@@ -693,12 +907,13 @@ export function CanvasBoard({
         return { x: rect.left + clientX * scale, y: rect.top + clientY * scale }
       }
       // A live frame that is only selected must not trap the wheel: the canvas keeps panning and
-      // zooming over it, same as over a dead frame. Only a focused frame scrolls its own page, and
-      // a pinch or Ctrl/Cmd-wheel always zooms the canvas (never the browser). Capture phase, so a
+      // zooming over it, same as over a dead frame. Only a focused frame (or a side of the slider)
+      // scrolls its own page, and a pinch or Ctrl/Cmd-wheel always zooms the canvas (never the
+      // browser). Capture phase, so a
       // carousel or map that stops the wheel on its own can't take the canvas's pan away.
       const onWheel = (event: WheelEvent) => {
         const zoom = event.ctrlKey || event.metaKey
-        if (!zoom && focusedRef.current === id) return
+        if (!zoom && ownsScrollRef.current.has(id)) return
         const viewport = viewportRef.current
         if (!viewport) return
         event.preventDefault()
@@ -739,7 +954,7 @@ export function CanvasBoard({
       // In Focus the page gets them, for Cmd-click to open a link in a new tab.
       const onModifiedPress = (event: MouseEvent) => {
         if (!(event.shiftKey || event.metaKey || event.ctrlKey || event.altKey)) return
-        if (focusedRef.current === id) return
+        if (ownsScrollRef.current.has(id)) return
         event.preventDefault()
         event.stopImmediatePropagation()
         if (event.type === "click") selectRef.current(id, event.shiftKey)
@@ -799,10 +1014,17 @@ export function CanvasBoard({
     ]
   }
 
-  const frameAt = (x: number, y: number) =>
-    layout.frames.findLast(
-      (frame) => x >= frame.left && x <= frame.left + frame.width && y >= frame.top && y <= frame.top + frame.height,
-    )
+  const frameAt = (x: number, y: number) => {
+    const inside = (frame: PlacedFrame) =>
+      x >= frame.left && x <= frame.left + frame.width && y >= frame.top && y <= frame.top + frame.height
+    // In the slider a comment or a drawing belongs to the side under the pointer.
+    if (pairFrames) {
+      const [left, right] = pairFrames
+      const side = x - left.left < splitX ? left : right
+      return inside(side) ? side : undefined
+    }
+    return layout.frames.findLast((frame) => shownIn(frame.id) && inside(frame))
+  }
 
   /**
    * Comment and Draw run on one layer laid over every frame, hit-tested against the layout instead
@@ -1069,11 +1291,15 @@ export function CanvasBoard({
   const escape = React.useCallback(() => {
     if (draft) setDraft(null)
     else if (activeComment) setActiveComment(null)
-    else if (focused) exitFocus()
+    else if (mode !== "canvas") {
+      if (tool !== "move") setTool("move")
+      else if (mode === "slider" && selected) setSelected(null)
+      else enterMode("canvas")
+    } else if (focused) exitFocus()
     else if (tool !== "move") setTool("move")
     else if (group.length) setGroup([])
     else if (selected) setSelected(null)
-  }, [activeComment, draft, exitFocus, focused, group.length, selected, tool])
+  }, [activeComment, draft, enterMode, exitFocus, focused, group.length, mode, selected, tool])
 
   const mixIds = React.useMemo(() => (group.length >= 2 ? group : []), [group])
   const targetIds = React.useMemo(
@@ -1126,6 +1352,15 @@ export function CanvasBoard({
       setPanelOpen(true)
     })
 
+  /** Two frames in canvas order: the earlier one (usually "before") on the left. */
+  const inOrder = (ids: string[]): Pair => {
+    const order = baseLayout.frames.map((frame) => frame.id)
+    const [left, right] = [...ids].sort((a, b) => order.indexOf(a) - order.indexOf(b))
+    return [left, right]
+  }
+  /** The divider jumps to one side: all of one frame, then all of the other. */
+  const flip = () => setSplit((current) => (current >= 0.5 ? 0 : 1))
+
   const selectFrame = (id: string, additive: boolean) => {
     if (additive) {
       setGroup((current) => {
@@ -1161,6 +1396,37 @@ export function CanvasBoard({
         event.preventDefault()
         return
       }
+      if (!mod && !event.altKey && !event.shiftKey && (key === "s" || key === "o")) {
+        const target = key === "s" ? "slider" : "single"
+        if (mode === target) enterMode("canvas")
+        else if (target === "slider" && group.length === 2) enterMode("slider", { pair: inOrder(group) })
+        else if (target === "slider" && mode === "canvas" && (focused ?? selected))
+          enterMode("slider", { pair: validPair(pairIds) && pairIds.includes((focused ?? selected)!) ? pairIds : defaultPair(frameById.get((focused ?? selected)!)?.row) })
+        else enterMode(target)
+        return
+      }
+      if (mode === "slider" && !mod) {
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault()
+          const delta = (event.shiftKey ? SPLIT_STEP * 5 : SPLIT_STEP) * (event.key === "ArrowLeft" ? -1 : 1)
+          setSplit((current) => Math.min(1, Math.max(0, Math.round((current + delta) * 100) / 100)))
+          return
+        }
+        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          event.preventDefault()
+          stepRow(event.key === "ArrowUp" ? -1 : 1)
+          return
+        }
+        if (key === "b") {
+          flip()
+          return
+        }
+        if (key === "f" || event.key === "Enter") {
+          if (selected) enterMode("single", { frame: selected })
+          return
+        }
+      }
+      if (mode === "single" && (key === "f" || event.key === "Enter")) return
       if (mod && key === "z" && !event.shiftKey) {
         if (!undoStack.length) return
         event.preventDefault()
@@ -1404,7 +1670,15 @@ export function CanvasBoard({
   }
 
   const visibleComments = state.comments.filter((comment) => showResolved || !comment.resolved)
-  const pinnedComments = visibleComments.filter((comment) => showsPage(comment.frameId, comment.url))
+  /** In the slider a frame shows only its own side of the divider, and so do its marks. */
+  const onItsSide = (frameId: string, x: number) =>
+    !pairFrames || (frameId === pairFrames[0].id ? x <= splitX : frameId === pairFrames[1].id ? x >= splitX : false)
+  const pinnedComments = visibleComments.filter(
+    (comment) =>
+      shownIn(comment.frameId) &&
+      showsPage(comment.frameId, comment.url) &&
+      onItsSide(comment.frameId, comment.x + comment.scrollX - (scrolls[comment.frameId]?.x ?? 0)),
+  )
   const openCount = state.comments.filter((comment) => !comment.resolved).length
   const asked = (state.requests ?? []).filter((request) => request.status === "open")
   const decisionOf = (row: string) => (state.decisions ?? []).filter((decision) => decision.row === row).at(-1)
@@ -1413,9 +1687,26 @@ export function CanvasBoard({
     const first = frameById.get(ids[0])?.verdict ?? null
     return ids.every((id) => (frameById.get(id)?.verdict ?? null) === first) ? first : null
   }
+  /** Bring a frame into view from the panel: in One by one it becomes the frame shown; the slider gives way to the canvas unless the frame is one of its sides. */
+  const reveal = (id: string) => {
+    if (mode === "single") {
+      focusFrame(id)
+      sendView("single", validPair(pairIds) ? pairIds : null, id)
+      return false
+    }
+    if (mode === "slider") {
+      if (pair?.includes(id)) {
+        setSelected(id)
+        return false
+      }
+      enterMode("canvas", { instant: true })
+    }
+    return true
+  }
   const pickRequest = (request: CanvasRequest) => {
     const first = request.frameIds[0]
     if (!first || !frameById.has(first)) return
+    if (!reveal(first)) return
     setGroup(request.frameIds.length > 1 ? request.frameIds : [])
     setSelected(first)
     fitFrame(first)
@@ -1427,19 +1718,77 @@ export function CanvasBoard({
   const cursor = panning ? "cursor-grabbing" : space ? "cursor-grab" : tool !== "move" ? "cursor-crosshair" : "cursor-default"
   // The frame whose page takes the pointer: the focused one, or the one selected alone (a group
   // selection stays on the canvas so Shift-click keeps adding frames).
+  // In the slider both sides are live at once: the divider decides which one the pointer reaches.
   const liveId = focused ?? (selected && !group.length ? selected : null)
-  const interactiveId = liveId && liveId !== arming && tool === "move" && !space && !resize ? liveId : null
+  const calm = tool === "move" && !space && !resize && !sliding
+  const interactiveId = mode === "canvas" && liveId && liveId !== arming && calm ? liveId : mode === "single" && calm ? focused : null
+  const interactiveIds = React.useMemo(
+    () => (mode === "slider" && pairFrames ? (calm ? pairFrames.map((frame) => frame.id) : []) : interactiveId ? [interactiveId] : []),
+    [calm, interactiveId, mode, pairFrames],
+  )
+  const interactiveKey = interactiveIds.join(" ")
   React.useEffect(() => {
-    focusedRef.current = focused
-  }, [focused])
+    const live = new Set(interactiveKey ? interactiveKey.split(" ") : [])
+    interactiveRef.current = live
+    // A frame that stops being live (One by one stepped past it) gives the keyboard back.
+    const active = document.activeElement
+    const holder = [...frameEls.current].find(([, element]) => element === active)?.[0]
+    if (!interactiveKey || (active instanceof HTMLIFrameElement && (!holder || !live.has(holder)))) reclaimFocus()
+  }, [interactiveKey])
+  const ownsScrollKey = mode === "slider" && pair ? pair.join(" ") : (focused ?? "")
+  React.useLayoutEffect(() => {
+    ownsScrollRef.current = new Set(ownsScrollKey ? ownsScrollKey.split(" ") : [])
+    modeRef.current = mode
+  }, [mode, ownsScrollKey])
+  React.useLayoutEffect(() => {
+    // From a live frame's page: in the slider every arrow is the canvas's (the divider, the rows);
+    // One by one takes ←/→ to step and leaves ↑/↓ to scroll the page; a focused frame keeps them
+    // all; a frame that is only selected hands them all to the canvas.
+    frameArrowRef.current = (id, key) => {
+      if (mode === "slider") return true
+      if (mode === "single") return key === "ArrowLeft" || key === "ArrowRight"
+      return focused !== id
+    }
+    // Both sides of the slider scroll together. A page on another origin can't be read or moved, so
+    // its side scrolls alone (the bar says so).
+    scrollSyncRef.current = (id, win) => {
+      if (mode !== "slider" || !pair?.includes(id)) return
+      const now = performance.now()
+      if (now - (syncedAt.current[id] ?? 0) < 120) return
+      const other = pair[0] === id ? pair[1] : pair[0]
+      try {
+        const target = frameEls.current.get(other)?.contentWindow
+        if (!target || (Math.abs(target.scrollX - win.scrollX) < 1 && Math.abs(target.scrollY - win.scrollY) < 1)) return
+        syncedAt.current[other] = now
+        target.scrollTo({ left: win.scrollX, top: win.scrollY, behavior: "instant" })
+      } catch {}
+    }
+  })
+
+  const pairLeft = sliderOn ? pair?.[0] : undefined
+  const pairRight = sliderOn ? pair?.[1] : undefined
   React.useEffect(() => {
-    interactiveRef.current = interactiveId
-    if (!interactiveId) reclaimFocus()
-  }, [interactiveId])
+    // A new pair starts with the right side at the left one's scroll.
+    if (!pairLeft || !pairRight) return
+    try {
+      const from = frameEls.current.get(pairLeft)?.contentWindow
+      const to = frameEls.current.get(pairRight)?.contentWindow
+      if (!from || !to) return
+      syncedAt.current[pairRight] = performance.now()
+      to.scrollTo({ left: from.scrollX, top: from.scrollY, behavior: "instant" })
+    } catch {}
+  }, [pairLeft, pairRight])
+
+  React.useEffect(() => {
+    // One by one always shows a frame, even after the one it showed was removed.
+    if (mode === "single" && !focused && layout.frames[0]) setFocused(layout.frames[0].id)
+  }, [focused, layout.frames, mode])
 
   const strokes: InkStroke[] = [
     ...drawings.filter(
-      (drawing) => !erasing.includes(drawing.id) && (!drawing.frameId || showsPage(drawing.frameId, drawing.url)),
+      (drawing) =>
+        !erasing.includes(drawing.id) &&
+        (drawing.frameId ? shownIn(drawing.frameId) && showsPage(drawing.frameId, drawing.url) : mode === "canvas"),
     ),
     ...(inkDraft ? [inkDraft] : []),
   ]
@@ -1472,17 +1821,28 @@ export function CanvasBoard({
             // too (its toolbar is up, so the next click works inside: a link navigates in the frame).
             // An image has nothing to work, so a merely selected one keeps its shield for double-click.
             // A page on another origin can't hand the wheel or keys back, so it stays behind its shield.
+            // The slider's sides are live even on another origin: their wheel is theirs anyway.
             const interactive =
-              interactiveId === frame.id &&
-              (focused === frame.id || (frame.kind !== "image" && !foreign[frame.id]))
+              interactiveIds.includes(frame.id) &&
+              (focused === frame.id || mode === "slider" || (frame.kind !== "image" && !foreign[frame.id]))
+            const side = pairFrames ? pairFrames.findIndex((item) => item.id === frame.id) : -1
             return (
               <FrameView
                 key={frame.id}
                 frame={frame}
                 src={routes[frame.id] ?? frame.src}
                 interactive={interactive}
-                dimmed={Boolean(focused && focused !== frame.id)}
-                out={frame.verdict === "out"}
+                dimmed={Boolean(mode === "canvas" && focused && focused !== frame.id)}
+                out={mode === "canvas" && frame.verdict === "out"}
+                hidden={!shownIn(frame.id)}
+                above={side === 1}
+                clip={
+                  side === 0
+                    ? `inset(0 ${Math.max(0, frame.width - splitX)}px 0 0)`
+                    : side === 1
+                      ? `inset(0 0 0 ${Math.min(frame.width, splitX)}px)`
+                      : undefined
+                }
                 lifted={selected === frame.id || group.includes(frame.id)}
                 reloadKey={reloadKeys[frame.id] ?? 0}
                 onFrameLoad={onFrameLoad}
@@ -1501,7 +1861,23 @@ export function CanvasBoard({
               />
             )
           })}
-          <InkLayer strokes={strokes} frameById={frameById} scrolls={scrolls} focused={focused} />
+          {/* Above the slider's right side, which stacks over the left one. */}
+          <div className="absolute top-0 left-0 z-[2]">
+          <InkLayer
+            strokes={strokes}
+            frameById={frameById}
+            scrolls={scrolls}
+            focused={mode === "canvas" ? focused : null}
+            clips={
+              pairFrames
+                ? {
+                    [pairFrames[0].id]: { x: pairFrames[0].left, y: pairFrames[0].top, width: Math.min(splitX, pairFrames[0].width), height: pairFrames[0].height },
+                    [pairFrames[1].id]: { x: pairFrames[1].left + splitX, y: pairFrames[1].top, width: Math.max(0, pairFrames[1].width - splitX), height: pairFrames[1].height },
+                  }
+                : undefined
+            }
+          />
+          </div>
         </div>
 
         {tool !== "move" && !space && (
@@ -1514,7 +1890,7 @@ export function CanvasBoard({
         )}
 
         <div className="pointer-events-none absolute inset-0">
-          {layout.rows.length > 1 || (layout.rows[0] && layout.rows[0].row !== "Frames")
+          {mode === "canvas" && (layout.rows.length > 1 || (layout.rows[0] && layout.rows[0].row !== "Frames"))
             ? layout.rows.map((row, index) => {
                 const at = toScreen(row.left, row.top)
                 const decision = decisionOf(row.row)
@@ -1542,6 +1918,7 @@ export function CanvasBoard({
             : null}
 
           {layout.frames.map((frame) => {
+            if (mode === "slider" || !shownIn(frame.id)) return null
             const at = toScreen(frame.left, frame.top)
             const width = frame.width * z
             const isSelected = selected === frame.id || group.includes(frame.id)
@@ -1667,6 +2044,52 @@ export function CanvasBoard({
             )
           })}
 
+          {pairFrames &&
+            pairFrames.map((frame, index) => {
+              const at = toScreen(pairFrames[0].left + (index === 0 ? 0 : pairWidth), pairFrames[0].top)
+              const isSelected = selected === frame.id
+              return (
+                <button
+                  key={`side-${frame.id}`}
+                  type="button"
+                  data-canvas-label=""
+                  onClick={() => {
+                    setSelected(isSelected ? null : frame.id)
+                    setActiveComment(null)
+                  }}
+                  style={{ left: at.left, top: at.top - DIM_GAP, maxWidth: Math.max(120, (pairWidth * z) / 2 - 8) }}
+                  className={cn(
+                    "pointer-events-auto absolute flex -translate-y-full cursor-pointer items-center gap-2 truncate rounded-sm px-1.5 py-0.5 text-sm font-medium outline-none",
+                    "transition-[color,background-color] duration-fast ease-out focus-visible:ring-2 focus-visible:ring-brand",
+                    index === 1 && "-translate-x-full",
+                    isSelected ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {frame.verdict && <VerdictMark verdict={frame.verdict} />}
+                  <span className={cn("truncate", frame.verdict === "out" && "line-through decoration-muted-foreground/50")}>{frame.title}</span>
+                </button>
+              )
+            })}
+          {pairFrames && (
+            <SliderDivider
+              left={toScreen(pairFrames[0].left + splitX, 0).left}
+              top={toScreen(0, pairFrames[0].top).top}
+              height={pairHeight * z}
+              viewHeight={view.height}
+              split={split}
+              onDragChange={(dragging) => {
+                setSliding(dragging)
+                if (dragging) reclaimFocus()
+              }}
+              onDrag={(clientX) => {
+                const rect = viewportRef.current?.getBoundingClientRect()
+                if (!rect || !pairWidth) return
+                const x = (clientX - rect.left - cameraRef.current.x) / cameraRef.current.z - pairFrames[0].left
+                setSplit(Math.min(1, Math.max(0, x / pairWidth)))
+              }}
+            />
+          )}
+
           {pinnedComments.map((comment) =>
             renderArea(
               `area-${comment.id}`,
@@ -1758,8 +2181,60 @@ export function CanvasBoard({
         </p>
       </header>
 
+      <ViewSwitch
+        mode={mode}
+        onChange={(next) => {
+          if (next === "slider" && group.length === 2) enterMode("slider", { pair: inOrder(group) })
+          else enterMode(next)
+        }}
+        className={cn("absolute top-3 z-20 transition-[right] duration-base ease-out", panelOpen ? "right-[calc(20rem+1.5rem)]" : "right-3")}
+      />
+
+      <div className="pointer-events-none absolute top-3 left-1/2 z-10 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 flex-col items-center gap-2 *:pointer-events-auto">
+      {pairFrames && pair && (
+        <Toolbar aria-label="Slider" className="max-w-full">
+          <ToolbarButton tooltip="Previous row" shortcut="↑" onClick={() => stepRow(-1)}>
+            <CaretUp weight="bold" />
+          </ToolbarButton>
+          <ToolbarButton tooltip="Next row" shortcut="↓" onClick={() => stepRow(1)}>
+            <CaretDown weight="bold" />
+          </ToolbarButton>
+          <ToolbarSeparator />
+          <FramePicker frames={baseLayout.frames} value={pair[0]} exclude={pair[1]} label="Left" onPick={(id) => enterMode("slider", { pair: [id, pair[1]] })}>
+            <PickerButton tooltip="Left side" title={pairFrames[0].title} />
+          </FramePicker>
+          <ToolbarButton tooltip="Swap sides" onClick={() => enterMode("slider", { pair: [pair[1], pair[0]] })}>
+            <ArrowsLeftRight weight="bold" />
+          </ToolbarButton>
+          <FramePicker frames={baseLayout.frames} value={pair[1]} exclude={pair[0]} label="Right" onPick={(id) => enterMode("slider", { pair: [pair[0], id] })}>
+            <PickerButton tooltip="Right side" title={pairFrames[1].title} />
+          </FramePicker>
+          <ToolbarSeparator />
+          <ToolbarButton tooltip={split >= 0.5 ? "Show all of the right" : "Show all of the left"} shortcut="B" className="w-auto px-2 text-xs font-medium tabular-nums" onClick={flip}>
+            {Math.round(split * 100)} / {100 - Math.round(split * 100)}
+          </ToolbarButton>
+          {(pairFrames[0].width !== pairFrames[1].width || pairFrames[0].height !== pairFrames[1].height) && (
+            <span
+              title={`${pairFrames[0].width} × ${pairFrames[0].height} and ${pairFrames[1].width} × ${pairFrames[1].height}: both start at the top-left corner`}
+              className="flex items-center gap-1.5 px-1.5 text-xs whitespace-nowrap text-muted-foreground"
+            >
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
+              Different sizes, aligned top-left
+            </span>
+          )}
+          {(foreign[pair[0]] || foreign[pair[1]]) && (
+            <span
+              title="A page on another origin can't be read or scrolled from the canvas, so its side scrolls on its own. Serve both through the canvas to keep them in step."
+              className="flex items-center gap-1.5 px-1.5 text-xs whitespace-nowrap text-muted-foreground"
+            >
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60" />
+              Scroll not synced
+            </span>
+          )}
+        </Toolbar>
+      )}
       {mixIds.length >= 2 ? (
-        <Toolbar aria-label="Selection" className="absolute top-3 left-1/2 z-10 max-w-[calc(100%-1.5rem)] -translate-x-1/2">
+        <Toolbar aria-label="Selection" className="max-w-full">
           <ToolbarTitle className="tabular-nums">{mixIds.length} frames</ToolbarTitle>
           <ToolbarSeparator />
           <VerdictGroup value={groupVerdict(mixIds)} onChange={(verdict) => setVerdict(mixIds, verdict)} />
@@ -1771,15 +2246,17 @@ export function CanvasBoard({
             onOpenChange={(open) => setAsking(open ? "mix" : null)}
             onSubmit={(text) => ask("mix", mixIds, text)}
           />
+          {mixIds.length === 2 && (
+            <ToolbarButton tooltip="Compare in the slider" shortcut="S" onClick={() => enterMode("slider", { pair: inOrder(mixIds) })}>
+              <SquareSplitHorizontal weight="bold" />
+            </ToolbarButton>
+          )}
           <ToolbarButton tooltip="Clear selection" shortcut="Esc" onClick={() => setGroup([])}>
             <X weight="bold" />
           </ToolbarButton>
         </Toolbar>
       ) : contextFrame && (
-        <Toolbar
-          aria-label="Frame"
-          className="absolute top-3 left-1/2 z-10 max-w-[calc(100%-1.5rem)] -translate-x-1/2"
-        >
+        <Toolbar aria-label="Frame" className="max-w-full">
           {focused && (
             <ToolbarButton tooltip="Previous" shortcut="←" onClick={() => step(-1)}>
               <CaretLeft weight="bold" />
@@ -1818,7 +2295,27 @@ export function CanvasBoard({
           <ToolbarButton tooltip="Open in a new tab" onClick={() => openFrame(contextFrame.id)}>
             <ArrowSquareOut weight="bold" />
           </ToolbarButton>
-          {focused ? (
+          {mode === "canvas" && baseLayout.frames.length >= 2 && (
+            <FramePicker
+              frames={baseLayout.frames}
+              exclude={contextFrame.id}
+              label="Compare with"
+              onPick={(id) => enterMode("slider", { pair: inOrder([contextFrame.id, id]) })}
+            >
+              <ToolbarButton tooltip="Compare with…">
+                <SquareSplitHorizontal weight="bold" />
+              </ToolbarButton>
+            </FramePicker>
+          )}
+          {mode === "single" ? (
+            <ToolbarButton tooltip="Back to the canvas" shortcut="Esc" onClick={() => enterMode("canvas")}>
+              <CornersIn weight="bold" />
+            </ToolbarButton>
+          ) : mode === "slider" ? (
+            <ToolbarButton tooltip={VIEW_LABEL.single} shortcut="F" onClick={() => enterMode("single", { frame: contextFrame.id })}>
+              <Slideshow weight="bold" />
+            </ToolbarButton>
+          ) : focused ? (
             <ToolbarButton tooltip="Exit focus" shortcut="Esc" onClick={exitFocus}>
               <CornersIn weight="bold" />
             </ToolbarButton>
@@ -1845,6 +2342,19 @@ export function CanvasBoard({
             onSubmit={(text) => ask("decide", [contextFrame.id], text)}
           />
         </Toolbar>
+      )}
+      </div>
+
+      {mode === "single" && (
+        <FilmStrip
+          frames={baseLayout.frames}
+          current={focused}
+          onPick={(id) => {
+            focusFrame(id)
+            sendView("single", validPair(pairIds) ? pairIds : null, id)
+          }}
+          className={cn("absolute left-1/2 z-10 -translate-x-1/2", tool === "draw" ? "bottom-28" : "bottom-17")}
+        />
       )}
 
       <Toolbar
@@ -1929,6 +2439,10 @@ export function CanvasBoard({
           onClose={() => setPanelOpen(false)}
           onResolve={(comment, resolved) => run(() => sendOp(apiBase, name, { op: "comment.resolve", id: comment.id, resolved }))}
           onPick={(comment) => {
+            if (!reveal(comment.frameId)) {
+              setTimeout(() => setActiveComment(comment.id), 480)
+              return
+            }
             const frame = frameById.get(comment.frameId)
             if (frame && !showsPage(comment.frameId, comment.url)) goTo(frame.id, comment.url ?? null)
             const rect = viewportRef.current?.getBoundingClientRect()

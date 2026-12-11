@@ -90,6 +90,17 @@ The canvas is where the owner weighs options before committing to one, the way t
 4. **Record the decision:** `koala-poc-canvas decide "<row>" --why "the reason, in a sentence"` (or pass a frame id instead of the row name). The winner is the row's single Pick, or `--winner <frame>`. Every other frame in the row is captured in the owner's theme and **frozen** into an image, so the record survives when you delete the losing routes; `--keep` leaves them live. `koala-poc-canvas decisions` lists them all; `koala-poc-canvas thaw <frame>` brings a frozen frame back to its route.
 5. **After a decision:** start the next round's research on the winner, or fold it into the real code when the owner says so. Frozen frames stay as the history of the exploration.
 
+## 6. View modes: canvas, slider, one by one
+
+The owner chooses how to look at the frames (the switch at the top right, or **S** and **O**); the mode lives in the canvas state, so it survives a reload and you can set it:
+
+- `koala-poc-canvas view canvas`: every frame in its row (the default).
+- `koala-poc-canvas view slider --pair A,B` (or `--pair A B`, or `--row "Round 1 · Layout"` for that row's first two frames): A and B overlaid at the same size, A on the left, with a divider the owner drags. Both pages stay live and scroll together when both are served through the canvas (a `--url` frame on another origin scrolls on its own). Frames of different sizes start at the same top-left corner. Use it for **before/after** and for two close variants where the difference is a few pixels: put the "before" frame first.
+- `koala-poc-canvas view one [--frame F | --row R]`: one frame fills the view, live, and ←/→ step through every frame row by row.
+- `koala-poc-canvas view` prints the current mode, pair and frame; `context` includes it as `view`.
+
+Open a canvas straight in the slider when the round is a comparison ("compare before and after"): add the frames, run `view slider --pair <before>,<after>`, then hand over the URL. Comments and drawings made in the slider belong to the side under the pointer, in one by one to the frame shown, and read the same as any other (`frameId`).
+
 ## Rules
 
 - Frames reference routes, never copies. To change a variant, edit its route.
@@ -99,4 +110,4 @@ The canvas is where the owner weighs options before committing to one, the way t
 
 ## On the canvas, for the owner
 
-Wheel/trackpad pans; Ctrl or ⌘ + wheel, or pinch, zooms smoothly; drag the background (or Space + drag) pans. Click selects, double-click or F focuses a frame (it becomes interactive; Esc goes back; ←/→ step). ⇧1 fits all. **V** moves, **C** comments (click a point or drag an area), **D** draws: 1 pen, 2 marker, 3 arrow, 4 box, 5 circle, E eraser (drag across marks), a colour row, Ctrl Z undo, and a clear button. These keys work even while a focused frame's page has the keyboard. P, M and X mark the selection Pick, Maybe or Out. Shift-click adds frames to the selection. The frame toolbar has More like this and Choose this; with two frames or more selected, Mix.
+Wheel/trackpad pans; Ctrl or ⌘ + wheel, or pinch, zooms smoothly; drag the background (or Space + drag) pans. Click selects, double-click or F focuses a frame (it becomes interactive; Esc goes back; ←/→ step). ⇧1 fits all. **V** moves, **C** comments (click a point or drag an area), **D** draws: 1 pen, 2 marker, 3 arrow, 4 box, 5 circle, E eraser (drag across marks), a colour row, Ctrl Z undo, and a clear button. These keys work even while a focused frame's page has the keyboard. P, M and X mark the selection Pick, Maybe or Out. Shift-click adds frames to the selection. The frame toolbar has More like this, Choose this and Compare with… (the slider with another frame); with two frames or more selected, Mix (and with exactly two, Compare). **S** toggles the slider: drag the divider or use ←/→ (Shift: bigger steps), **B** flips to all of one side, ↑/↓ go to the previous or next row's pair. **O** toggles one by one: ←/→ step, the strip at the bottom jumps. Esc goes back to the canvas.

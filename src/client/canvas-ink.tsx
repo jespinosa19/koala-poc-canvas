@@ -132,17 +132,21 @@ export function InkLayer({
   frameById,
   scrolls,
   focused,
+  clips,
 }: {
   strokes: InkStroke[]
   frameById: Map<string, PlacedFrame>
   scrolls: Record<string, Scroll>
   focused: string | null
+  /** A frame shown only in part (one side of the slider): its marks are always cut to this box. */
+  clips?: Record<string, { x: number; y: number; width: number; height: number }>
 }) {
   // A mark drawn inside its frame scrolls with the page and is clipped to the frame; one that reaches
   // outside it (an arrow from the canvas into a frame) is never cut.
   const inside = (stroke: InkStroke) => {
     const frame = stroke.frameId ? frameById.get(stroke.frameId) : undefined
     if (!frame) return false
+    if (clips?.[frame.id]) return true
     return stroke.points.every(([x, y]) => x >= 0 && y >= 0 && x <= frame.width && y <= frame.height)
   }
   const clipped = new Set(strokes.filter(inside).map((stroke) => stroke.frameId!))
@@ -152,9 +156,10 @@ export function InkLayer({
         {[...clipped].map((id) => {
           const frame = frameById.get(id)
           if (!frame) return null
+          const box = clips?.[id] ?? { x: frame.left, y: frame.top, width: frame.width, height: frame.height }
           return (
             <clipPath key={id} id={`ink-clip-${id}`}>
-              <rect x={frame.left} y={frame.top} width={frame.width} height={frame.height} />
+              <rect x={box.x} y={box.y} width={box.width} height={box.height} />
             </clipPath>
           )
         })}

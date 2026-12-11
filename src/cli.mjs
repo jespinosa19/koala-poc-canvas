@@ -15,6 +15,8 @@ import {
   insertAfterFamily,
   isCanvasName,
   listCanvases,
+  nextView,
+  viewWithout,
   now,
   openRequests,
   readCanvas,
@@ -68,6 +70,10 @@ Usage: ${CMD} <command> [options]     (all output is JSON)
   remove <frame>
   list [--all]                             frames of the current canvas (--all: every canvas)
   context                                  what the owner has selected or focused right now
+  view [canvas|slider|one] [--pair A,B | --row R] [--frame F]
+                                           how the owner sees the frames: canvas (rows), slider (A and B
+                                           overlaid with a divider, before/after) or one (one at a time);
+                                           no mode prints the current view
   comments [--all] [--frame F]             open comments (--all includes resolved)
   comments reply <comment> "text"          answer a comment as the agent
   comments resolve <comment> [--note N]    mark a comment done, optionally saying what changed
@@ -124,6 +130,7 @@ const OPTIONS = {
     id: { type: "string" },
     note: { type: "string" },
     from: { type: "string" },
+    pair: { type: "string" },
     frames: { type: "string" },
     winner: { type: "string" },
     why: { type: "string" },
@@ -226,6 +233,18 @@ const probe = async (frame) => {
     return { reachable: response.ok, status: response.status }
   } catch (error) {
     return { reachable: false, error: `Could not reach ${target}: ${error.cause?.code ?? error.message}` }
+  }
+}
+
+/** The view as agents read it: the mode in the CLI's words and the frames it shows. */
+const viewView = (state) => {
+  const view = state.view ?? { mode: "canvas" }
+  const title = (id) => state.frames.find((frame) => frame.id === id)?.title ?? id
+  return {
+    mode: view.mode === "single" ? "one" : view.mode,
+    ...(view.pair ? { pair: view.pair.map((id) => ({ id, title: title(id) })) } : {}),
+    ...(view.frame ? { frame: { id: view.frame, title: title(view.frame) } } : {}),
+    updatedAt: view.updatedAt ?? null,
   }
 }
 
@@ -618,6 +637,8 @@ async function main() {
           if (draft.drawings) draft.drawings = draft.drawings.filter((item) => item.frameId !== id)
           if (draft.context.selected === id) draft.context.selected = null
           if (draft.context.focused === id) draft.context.focused = null
+          draft.view = viewWithout(draft.view, id)
+          if (!draft.view) delete draft.view
         },
         ROOT,
       )
@@ -663,12 +684,48 @@ async function main() {
         drawings: active
           ? (state.drawings ?? []).filter((drawing) => drawing.frameId === active.id).map((drawing) => drawingView(drawing, state))
           : [],
+        view: viewView(state),
         viewport: state.context.viewport,
         theme: state.context.theme ?? null,
         updatedAt: state.context.updatedAt,
         openComments: state.comments.filter((comment) => !comment.resolved).length,
         requests: openRequests(state).map((request) => requestView(request, state)),
       })
+      return
+    }
+
+    case "view": {
+      const state = load()
+      const MODES = { canvas: "canvas", rows: "canvas", slider: "slider", compare: "slider", one: "single", single: "single", "one-by-one": "single" }
+      const [word, ...ids] = rest
+      if (!word) {
+        out({ ok: true, canvas: state.name, url: canvasUrl(state.name), view: viewView(state) })
+        return
+      }
+      const mode = MODES[word]
+      if (!mode) fail(`view needs one of: canvas, slider, one`)
+      // --pair a,b · --pair a b · view slider a b
+      let pair = typeof opts.pair === "string" ? opts.pair.split(",").map((id) => id.trim()).filter(Boolean) : []
+      pair = [...pair, ...ids].slice(0, 2)
+      if (typeof opts.row === "string") {
+        const row = rowsOf(state.frames).find((item) => item.row === opts.row)
+        if (!row) fail(`No row "${opts.row}"`, { rows: rowsOf(state.frames).map((item) => item.row) })
+        if (mode === "slider") {
+          if (row.frames.length < 2) fail(`Row "${opts.row}" has fewer than two frames`)
+          pair = row.frames.slice(0, 2).map((frame) => frame.id)
+        } else if (!opts.frame) opts.frame = row.frames[0].id
+      }
+      if (pair.length === 1) fail("A slider pair is two frames: --pair A,B")
+      if (pair.length) pair.forEach((id) => findFrame(state, id))
+      if (typeof opts.frame === "string") findFrame(state, opts.frame)
+      const next = updateCanvas(
+        state.name,
+        (draft) => {
+          draft.view = nextView(draft, { mode, ...(pair.length ? { pair } : {}), ...(typeof opts.frame === "string" ? { frame: opts.frame } : {}) }, now())
+        },
+        ROOT,
+      )
+      out({ ok: true, canvas: next.name, url: canvasUrl(next.name), view: viewView(next) })
       return
     }
 
