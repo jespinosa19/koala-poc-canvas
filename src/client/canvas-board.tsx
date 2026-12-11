@@ -238,6 +238,8 @@ const FrameView = React.memo(function FrameView({
   hidden = false,
   clip,
   above = false,
+  down = false,
+  onRetry,
   onFrameLoad,
   onHover,
 }: {
@@ -254,6 +256,9 @@ const FrameView = React.memo(function FrameView({
   /** The slider's side: a CSS clip-path in the frame's own pixels. */
   clip?: string
   above?: boolean
+  /** Its server doesn't answer: a placeholder (or its snapshot) instead of a black page. */
+  down?: boolean
+  onRetry?: (id: string) => void
   onFrameLoad: (id: string, element: HTMLIFrameElement) => void
   onHover: (id: string, inside: boolean) => void
 }) {
@@ -287,9 +292,60 @@ const FrameView = React.memo(function FrameView({
         />
       )}
       {!interactive && shield}
+      {down && frame.kind !== "image" && <FrameDown frame={frame} src={src} onRetry={onRetry} />}
     </div>
   )
 })
+
+/** What a frame shows while its server doesn't answer: its snapshot if it has one, else a note. */
+function FrameDown({ frame, src, onRetry }: { frame: PlacedFrame; src: string; onRetry?: (id: string) => void }) {
+  const address = (() => {
+    try {
+      return new URL(src, window.location.href).href
+    } catch {
+      return src
+    }
+  })()
+  const retry = (
+    <button
+      type="button"
+      onClick={(event) => {
+        event.stopPropagation()
+        onRetry?.(frame.id)
+      }}
+      className="pointer-events-auto inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm bg-popover px-2.5 text-sm font-medium text-popover-foreground shadow-sm ring-1 ring-border ring-inset transition-[background-color] duration-fast ease-out outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-brand [&_svg]:size-4"
+    >
+      <ArrowClockwise weight="bold" aria-hidden />
+      Reload
+    </button>
+  )
+  if (frame.snapshot)
+    return (
+      <div className="pointer-events-none absolute inset-0 bg-background">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={frame.snapshot.src} alt={`${frame.title}, snapshot`} draggable={false} className="block size-full object-cover object-top" />
+        <div className="absolute top-3 left-3 flex items-center gap-2">
+          <span
+            title={`The server isn't answering (${address}). This is a picture from ${new Date(frame.snapshot.at).toLocaleString()}.`}
+            className="inline-flex h-6 items-center gap-1.5 rounded-sm bg-popover px-2 text-xs font-medium text-popover-foreground shadow-sm ring-1 ring-border ring-inset"
+          >
+            <span aria-hidden className="size-1.5 rounded-full bg-warning" />
+            Snapshot
+          </span>
+          {retry}
+        </div>
+      </div>
+    )
+  return (
+    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background p-6 text-center">
+      <p className="text-base font-medium text-balance text-foreground">This frame's server isn't answering</p>
+      <p className="max-w-full truncate font-mono text-sm text-muted-foreground" title={address}>
+        {address}
+      </p>
+      {retry}
+    </div>
+  )
+}
 
 function Dimension({
   left,
@@ -376,6 +432,9 @@ export function CanvasBoard({
   const [pairIds, setPairIds] = React.useState<Pair | null>(initial.view?.pair ?? null)
   const [split, setSplit] = React.useState(0.5)
   const [sliding, setSliding] = React.useState(false)
+  // Frames whose server doesn't answer, as the canvas server reports it (an older serve can't tell).
+  const [down, setDown] = React.useState<Record<string, boolean>>({})
+  const probing = React.useRef(true)
 
   const viewportRef = React.useRef<HTMLDivElement>(null)
   const frameEls = React.useRef(new Map<string, HTMLIFrameElement>())
@@ -1765,6 +1824,64 @@ export function CanvasBoard({
     }
   })
 
+  // Ask the canvas server, every few seconds, whether each live frame's server still answers. A frame
+  // that comes back reloads on its own; one that stays down shows a placeholder, not a black page.
+  const probeKey = JSON.stringify(
+    state.frames.filter((frame) => frame.kind !== "image").map((frame) => [frame.id, routes[frame.id] ?? frame.src]),
+  )
+  const downRef = React.useRef(down)
+  downRef.current = down
+  const probeFrames = React.useCallback(
+    async (only?: string) => {
+      if (!probing.current) return
+      const list = (JSON.parse(probeKey) as [string, string][]).filter(([id]) => !only || id === only)
+      const results = await Promise.all(
+        list.map(async ([id, src]): Promise<[string, boolean | null]> => {
+          const kind = /^https?:/i.test(src) ? "url" : "route"
+          try {
+            const response = await fetch(`${apiBase}/probe?kind=${kind}&src=${encodeURIComponent(src)}`)
+            if (response.status === 404) {
+              probing.current = false
+              return [id, null]
+            }
+            const body = (await response.json()) as { answering?: unknown }
+            return [id, typeof body.answering === "boolean" ? !body.answering : null]
+          } catch {
+            return [id, null]
+          }
+        }),
+      )
+      const before = downRef.current
+      const next = { ...before }
+      const revived: string[] = []
+      for (const [id, isDown] of results) {
+        if (isDown === null || Boolean(before[id]) === isDown) continue
+        if (isDown) next[id] = true
+        else {
+          delete next[id]
+          revived.push(id)
+        }
+      }
+      if (results.some(([id, isDown]) => isDown !== null && Boolean(before[id]) !== isDown)) setDown(next)
+      if (revived.length) setReloadKeys((prev) => Object.fromEntries([...Object.entries(prev), ...revived.map((id) => [id, (prev[id] ?? 0) + 1])]))
+    },
+    [apiBase, probeKey],
+  )
+  React.useEffect(() => {
+    probeFrames()
+    const timer = window.setInterval(() => {
+      if (!document.hidden) probeFrames()
+    }, 8000)
+    return () => window.clearInterval(timer)
+  }, [probeFrames])
+  const retryFrame = React.useCallback(
+    (id: string) => {
+      setReloadKeys((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }))
+      probeFrames(id)
+    },
+    [probeFrames],
+  )
+
   const pairLeft = sliderOn ? pair?.[0] : undefined
   const pairRight = sliderOn ? pair?.[1] : undefined
   React.useEffect(() => {
@@ -1836,6 +1953,8 @@ export function CanvasBoard({
                 out={mode === "canvas" && frame.verdict === "out"}
                 hidden={!shownIn(frame.id)}
                 above={side === 1}
+                down={Boolean(down[frame.id])}
+                onRetry={retryFrame}
                 clip={
                   side === 0
                     ? `inset(0 ${Math.max(0, frame.width - splitX)}px 0 0)`

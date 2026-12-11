@@ -94,6 +94,11 @@ Usage: ${CMD} <command> [options]     (all output is JSON)
   decide <row|frame> --why "..." [--winner F] [--keep]  record the decision for a row; freezes the
                                            other frames into images (--keep leaves them live)
   decisions                                every decision on this canvas
+  freeze <frame...> [--row R] [--live] [--theme T]
+                                           capture live frames in the owner's theme and keep them as
+                                           images, so they survive their server stopping (thaw undoes it);
+                                           --live keeps the frame live and stores the picture as its
+                                           snapshot, shown only while its server doesn't answer
   thaw <frame>                             a frozen frame goes live again
   open                                     the canvas URL for the browser
 ${CMD === "koala-poc-canvas" ? `
@@ -135,6 +140,7 @@ const OPTIONS = {
     winner: { type: "string" },
     why: { type: "string" },
     keep: { type: "boolean" },
+    live: { type: "boolean" },
     frame: { type: "string" },
     theme: { type: "string" },
     out: { type: "string" },
@@ -246,6 +252,18 @@ const viewView = (state) => {
     ...(view.frame ? { frame: { id: view.frame, title: title(view.frame) } } : {}),
     updatedAt: view.updatedAt ?? null,
   }
+}
+
+/** A picture of a live frame in the owner's theme, stored with the canvas; returns its URL. */
+const capture = async (state, frame) => {
+  // Never keep a picture of an error page as the frame.
+  const check = await probe(frame)
+  if (!check.reachable) throw new Error(check.error ?? `${frame.id} answered ${check.status}`)
+  const assets = join(canvasRoot(ROOT), "assets")
+  mkdirSync(assets, { recursive: true })
+  const stored = `${state.name}-${frame.id}-${opts.live ? "snapshot" : "frozen"}-${Date.now().toString(36)}.png`
+  await screenshot(state, frame, { out: join(assets, stored), theme: opts.theme ?? state.context.theme ?? undefined })
+  return `${ASSET_BASE}/${stored}`
 }
 
 const frameView = (frame, state) => ({
@@ -818,6 +836,15 @@ async function main() {
           }
         }
       }
+      // The winner stays live, with a snapshot for the day its server stops.
+      let winnerShot = null
+      if (winner && winner.kind !== "image") {
+        try {
+          winnerShot = await capture(state, winner)
+        } catch (error) {
+          failed.push({ id: winner.id, error: error.message, snapshot: true })
+        }
+      }
       const stamp = now()
       const decision = { id: shortId("d"), row, winner: winner?.id ?? null, others: others.map((frame) => frame.id), why, createdAt: stamp }
       const next = updateCanvas(
@@ -826,6 +853,7 @@ async function main() {
           for (const frame of draft.frames) {
             if (frame.row !== row) continue
             if (winner) frame.verdict = frame.id === winner.id ? "pick" : "out"
+            if (winnerShot && frame.id === winner?.id) frame.snapshot = { src: winnerShot, at: stamp }
             const shot = frozen.find((item) => item.id === frame.id)
             if (shot) {
               frame.frozen = { kind: shot.kind, src: shot.src, at: stamp }
@@ -855,6 +883,60 @@ async function main() {
       return
     }
 
+    case "freeze": {
+      const state = load()
+      const ids = [...rest]
+      if (typeof opts.row === "string") {
+        const row = rowsOf(state.frames).find((item) => item.row === opts.row)
+        if (!row) fail(`No row "${opts.row}"`, { rows: rowsOf(state.frames).map((item) => item.row) })
+        ids.push(...row.frames.map((frame) => frame.id))
+      }
+      if (!ids.length) fail("freeze needs frame ids (or --row R)")
+      const frames = [...new Set(ids)].map((id) => findFrame(state, id))
+      const done = []
+      const failed = []
+      const skipped = []
+      for (const frame of frames) {
+        if (frame.kind === "image") {
+          skipped.push({ id: frame.id, reason: frame.frozen ? "already frozen" : "an image already" })
+          continue
+        }
+        try {
+          done.push({ id: frame.id, kind: frame.kind, src: frame.src, image: await capture(state, frame) })
+        } catch (error) {
+          failed.push({ id: frame.id, error: error.message, hint: "Its server must answer to be captured: bring it back first, then freeze." })
+        }
+      }
+      const stamp = now()
+      const next = done.length
+        ? updateCanvas(
+            state.name,
+            (draft) => {
+              for (const shot of done) {
+                const frame = draft.frames.find((item) => item.id === shot.id)
+                if (!frame) continue
+                if (opts.live) frame.snapshot = { src: shot.image, at: stamp }
+                else {
+                  frame.frozen = { kind: shot.kind, src: shot.src, at: stamp }
+                  frame.kind = "image"
+                  frame.src = shot.image
+                }
+                frame.updatedAt = stamp
+              }
+            },
+            ROOT,
+          )
+        : state
+      out({
+        ok: failed.length === 0,
+        canvas: next.name,
+        [opts.live ? "snapshots" : "frozen"]: done.map((item) => item.id),
+        ...(skipped.length ? { skipped } : {}),
+        ...(failed.length ? { failed } : {}),
+      })
+      return
+    }
+
     case "thaw": {
       const state = load()
       const id = rest[0]
@@ -866,6 +948,8 @@ async function main() {
         state.name,
         (draft) => {
           const target = draft.frames.find((item) => item.id === id)
+          // The frozen picture stays as the snapshot: shown if the thawed frame's server is down.
+          target.snapshot = { src: target.src, at: target.frozen.at }
           target.kind = target.frozen.kind
           target.src = target.frozen.src
           delete target.frozen

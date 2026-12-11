@@ -117,6 +117,7 @@ Every command prints JSON, so agents can read it. Run them from the project root
 | `verdict <frame> pick\|maybe\|out\|none` | Marks a frame (you usually do this on the canvas). |
 | `decide <row\|frame> --why "…" [--winner F] [--keep]` | Records the decision and freezes the other frames into images. `--keep` leaves them live. |
 | `decisions` | Every decision on this canvas. |
+| `freeze <frame…> [--row R] [--live]` | Captures live frames and keeps them as images, so they survive their server stopping. `--live` keeps them live and stores a snapshot, shown only while the server is down. |
 | `thaw <frame>` | A frozen frame goes live again. |
 
 `--canvas <name>` (or `-c`) targets a canvas other than the current one. The old command name, `koala-canvas`, still works.

@@ -28,6 +28,11 @@ export interface CanvasFrame {
   verdictUrl?: string
   from?: string
   frozen?: CanvasFrozen
+  /**
+   * A picture of the live frame (`freeze --live`, the winner of `decide`, a thawed frame). The frame
+   * stays live; the page shows the picture only while the frame's server doesn't answer.
+   */
+  snapshot?: { src: string; at: string }
   createdAt: string
   updatedAt: string
 }

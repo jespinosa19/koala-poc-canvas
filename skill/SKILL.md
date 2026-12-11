@@ -101,6 +101,15 @@ The owner chooses how to look at the frames (the switch at the top right, or **S
 
 **Comparisons (before/after, ours vs a reference, A vs B):** one row per question, named for it, holding exactly the two frames, "before" or the reference first, **at the same size** (same `--device` or `--width --height`) so the slider overlays them pixel for pixel. Then open the canvas straight in the slider: `view slider --row "<question>"` (or `--pair <before>,<after>`), and hand over the URL. The owner steps through the questions with ↑/↓ and marks verdicts on each side. Prefer frames served through the canvas (`--route`) for both sides: a `--url` frame on another origin works but does not scroll in step. Comments and drawings made in the slider belong to the side under the pointer, in one by one to the frame shown, and read the same as any other (`frameId`).
 
+## 7. Keep frames alive
+
+A frame is a window onto a server, not a copy. **It lives only as long as its server**: when the dev server behind a route or a `--url` stops, the frame goes dark, even a winner. The page then says "This frame's server isn't answering" with the URL and a Reload button (or shows the frame's snapshot, labelled), and a frame whose server comes back reloads on its own.
+
+- **Serving frames from a worktree or a second dev server:** start that server so it outlives your turn (in a Terminal tab, or a background process that is not tied to the turn), and never with a command that sweeps or kills other servers. Note its port in your hand-over.
+- **Before handing over:** run `koala-poc-canvas check --route …` (or `--url …`) on every frame you added, right before you give the owner the URL. A frame that doesn't answer is not handed over.
+- **Before stopping a server a canvas points at:** `koala-poc-canvas freeze <frame…>` (or `--row R`) every frame it serves, winners included. It captures them in the owner's theme and keeps them as images, so the canvas survives; `thaw <frame>` brings one back to its route. `freeze --live <frame…>` keeps the frame live and stores the picture as its snapshot, shown only while the server is down. `decide` already freezes the losers and stores a snapshot of the winner. Freeze needs the server up: freeze first, stop the server after.
+- **If the owner says the canvas is black (or empty):** run `check` on each frame (`list` gives `liveUrl`). Bring back the server that stopped, in a way that outlives the turn; if it can't come back, freeze what can still be captured and tell the owner which frames are only placeholders now.
+
 ## Rules
 
 - Frames reference routes, never copies. To change a variant, edit its route.

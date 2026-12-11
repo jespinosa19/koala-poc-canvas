@@ -58,9 +58,40 @@ export function currentName(cwd: string) {
   return isCanvasName(saved) ? saved : DEFAULT_CANVAS
 }
 
-async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, cwd: string) {
+/**
+ * Whether a frame's server takes connections: a port that answers, not a page that renders (a dev
+ * server compiling a route is still answering). The page asks, because it can't see why an iframe
+ * on another origin stays black.
+ */
+function answering(address: URL) {
+  const port = Number(address.port || (address.protocol === "https:" ? 443 : 80))
+  return new Promise<{ answering: boolean; error?: string }>((resolve) => {
+    const socket = net.connect({ host: address.hostname.replace(/^\[|\]$/g, ""), port, autoSelectFamily: true })
+    const done = (result: { answering: boolean; error?: string }) => {
+      socket.destroy()
+      resolve(result)
+    }
+    socket.setTimeout(2500, () => done({ answering: false, error: "timeout" }))
+    socket.once("connect", () => done({ answering: true }))
+    socket.once("error", (error: NodeJS.ErrnoException) => done({ answering: false, error: error.code ?? error.message }))
+  })
+}
+
+async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, cwd: string, target: URL | null) {
   const rest = url.pathname.slice(API_BASE.length)
   const asked = url.searchParams.get("c")
+
+  if (rest === "/probe") {
+    const src = url.searchParams.get("src") ?? ""
+    let address: URL
+    try {
+      address = url.searchParams.get("kind") === "route" ? new URL(src, target ?? undefined) : new URL(src)
+    } catch {
+      return json(res, 400, { error: "A probe needs a route (with --target) or an http(s) URL" })
+    }
+    if (address.protocol !== "http:" && address.protocol !== "https:") return json(res, 400, { error: "Only http(s)" })
+    return json(res, 200, { url: address.href, ...(await answering(address)) })
+  }
 
   if (rest.startsWith("/asset/")) {
     const file = path.basename(decodeURIComponent(rest.slice("/asset/".length)))
@@ -214,7 +245,7 @@ export function serve(options: ServeOptions) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost")
     if (url.pathname.startsWith(API_BASE)) {
-      handleApi(req, res, url, options.cwd).catch((error) => json(res, 500, { error: String(error) }))
+      handleApi(req, res, url, options.cwd, target).catch((error) => json(res, 500, { error: String(error) }))
       return
     }
     if (url.pathname === UI_PREFIX || url.pathname.startsWith(`${UI_PREFIX}/`)) return serveUi(res, url, options.uiDir)
