@@ -15,6 +15,8 @@ import {
   CornersIn,
   CornersOut,
   Cursor,
+  Eye,
+  EyeSlash,
   FrameCorners,
   Minus,
   PencilSimple,
@@ -411,6 +413,12 @@ export function CanvasBoard({
   const [dragArea, setDragArea] = React.useState<(Area & { frameId: string }) | null>(null)
   const [panelOpen, setPanelOpen] = React.useState(false)
   const [showResolved, setShowResolved] = React.useState(false)
+  const [commentsHidden, setCommentsHidden] = React.useState(() => loadPref("comments", ["shown", "hidden"] as const, "shown") === "hidden")
+  const toggleComments = () =>
+    setCommentsHidden((hidden) => {
+      savePref("comments", hidden ? "shown" : "hidden")
+      return !hidden
+    })
   const [scrolls, setScrolls] = React.useState<Record<string, Scroll>>({})
   const [reloadKeys, setReloadKeys] = React.useState<Record<string, number>>({})
   const [view, setView] = React.useState({ width: 0, height: 0 })
@@ -1515,6 +1523,8 @@ export function CanvasBoard({
         toggleVerdict(targetIds, VERDICT_KEY[event.key.toLowerCase()])
       } else if (key === "v") {
         changeTool("move")
+      } else if (event.shiftKey && key === "c") {
+        toggleComments()
       } else if (key === "c") {
         changeTool("comment")
       } else if (key === "d") {
@@ -1735,6 +1745,7 @@ export function CanvasBoard({
     !pairFrames || (frameId === pairFrames[0].id ? x <= splitX : frameId === pairFrames[1].id ? x >= splitX : false)
   const pinnedComments = visibleComments.filter(
     (comment) =>
+      !commentsHidden &&
       shownIn(comment.frameId) &&
       showsPage(comment.frameId, comment.url) &&
       onItsSide(comment.frameId, comment.x + comment.scrollX - (scrolls[comment.frameId]?.x ?? 0)),
@@ -2516,6 +2527,14 @@ export function CanvasBoard({
           <FrameCorners weight="bold" />
         </ToolbarButton>
         <ToolbarSeparator />
+        <ToolbarButton
+          tooltip={commentsHidden ? "Show comments" : "Hide comments"}
+          shortcut="⇧C"
+          pressed={commentsHidden}
+          onClick={toggleComments}
+        >
+          {commentsHidden ? <EyeSlash weight="bold" /> : <Eye weight="bold" />}
+        </ToolbarButton>
         <ToolbarButton
           tooltip="Comments"
           pressed={panelOpen}
