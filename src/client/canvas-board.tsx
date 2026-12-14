@@ -62,7 +62,7 @@ import {
   type PlacedFrame,
 } from "./camera"
 import { describeTarget, sendOp } from "./canvas-api"
-import { CommentPin, CommentsPanel, DraftPin, type CommentDraft } from "./canvas-comments"
+import { CommentPin, CommentsPanel, DraftPin, isAnswered, type CommentDraft } from "./canvas-comments"
 import {
   INK_MODE_KEYS,
   INK_SCREEN_SIZE,
@@ -1638,7 +1638,7 @@ export function CanvasBoard({
   const renderArea = (
     key: string,
     comment: Area & { frameId: string; scrollX?: number; scrollY?: number },
-    tone: "active" | "open" | "resolved",
+    tone: "active" | "open" | "answered" | "resolved",
   ) => {
     const rect = areaRect(comment)
     if (!rect) return null
@@ -1651,6 +1651,7 @@ export function CanvasBoard({
           "absolute transition-[background-color,border-color] duration-fast ease-out",
           tone === "active" && "rounded-[3px] border-2 border-dashed border-brand bg-brand/12",
           tone === "open" && "rounded-[3px] border-[1.5px] border-dashed border-brand bg-brand/8",
+          tone === "answered" && "rounded-[3px] border border-dashed border-brand/35",
           tone === "resolved" && "rounded-[3px] border border-dashed border-foreground/30",
         )}
       />
@@ -2213,7 +2214,7 @@ export function CanvasBoard({
             renderArea(
               `area-${comment.id}`,
               comment,
-              activeComment === comment.id ? "active" : comment.resolved ? "resolved" : "open",
+              activeComment === comment.id ? "active" : comment.resolved ? "resolved" : isAnswered(comment) ? "answered" : "open",
             ),
           )}
           {draft && renderArea("area-draft", draft, "active")}

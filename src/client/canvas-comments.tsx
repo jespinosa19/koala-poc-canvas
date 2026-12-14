@@ -12,6 +12,10 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 
 import { RequestRow } from "./canvas-requests"
 
+export function isAnswered(comment: CanvasComment) {
+  return !comment.resolved && comment.replies.at(-1)?.author === "agent"
+}
+
 export interface CommentDraft {
   frameId: string
   x: number
@@ -64,14 +68,16 @@ export function CommentPin({
           style={{ left, top }}
           className={cn(
             pinShape,
-            "pointer-events-auto cursor-pointer outline-none transition-[translate,background-color,box-shadow] duration-fast ease-out",
+            "pointer-events-auto cursor-pointer outline-none transition-[translate,background-color,box-shadow,opacity] duration-fast ease-out",
             "before:absolute before:-inset-1.5 hover:-translate-y-0.5 hover:shadow-lg",
             "focus-visible:ring-brand",
             active
               ? "-translate-y-0.5 bg-popover text-foreground shadow-lg ring-brand"
               : comment.resolved
                 ? "bg-popover text-muted-foreground ring-(--canvas-stroke)"
-                : "bg-brand text-brand-foreground ring-background/80",
+                : isAnswered(comment)
+                  ? "bg-brand text-brand-foreground ring-background/80 opacity-40 hover:opacity-100"
+                  : "bg-brand text-brand-foreground ring-background/80",
           )}
         >
           {comment.resolved ? <Check weight="bold" className="size-3.5" aria-hidden /> : number}
@@ -438,13 +444,13 @@ function CommentRow({
   const replies = comment.replies.length
   const isArea = Boolean(comment.width && comment.height)
   const meta = [
-    replies ? `${replies} ${replies === 1 ? "reply" : "replies"}` : null,
+    isAnswered(comment) ? "Answered" : replies ? `${replies} ${replies === 1 ? "reply" : "replies"}` : null,
     isArea ? "Area" : null,
     comment.url ? `On ${comment.url}` : null,
   ].filter(Boolean)
 
   return (
-    <li className="group relative flex gap-3 rounded-md px-2.5 py-2 transition-colors duration-fast ease-out hover:bg-accent has-[button:focus-visible]:bg-accent">
+    <li className={cn("group relative flex gap-3 rounded-md px-2.5 py-2 transition-[background-color,opacity] duration-fast ease-out hover:bg-accent hover:opacity-100 has-[button:focus-visible]:bg-accent", isAnswered(comment) && "opacity-50")}>
       <button
         type="button"
         onClick={onPick}
