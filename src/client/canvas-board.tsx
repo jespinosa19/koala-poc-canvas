@@ -183,6 +183,8 @@ const INK_MODES: readonly InkMode[] = ["pen", "marker", "arrow", "rect", "ellips
 const INK_COLORS_LIST: readonly CanvasInkColor[] = ["lime", "red", "amber", "blue", "white"]
 
 const VERDICT_ICON: Record<CanvasVerdict, typeof Star> = { pick: Star, maybe: Question, out: X }
+const OUT_ROW = "Out"
+
 const VERDICT_KEY: Record<string, CanvasVerdict> = { p: "pick", m: "maybe", x: "out" }
 
 function VerdictMark({ verdict }: { verdict: CanvasVerdict }) {
@@ -413,12 +415,6 @@ export function CanvasBoard({
   const [dragArea, setDragArea] = React.useState<(Area & { frameId: string }) | null>(null)
   const [panelOpen, setPanelOpen] = React.useState(false)
   const [showResolved, setShowResolved] = React.useState(false)
-  const [outHidden, setOutHidden] = React.useState(() => loadPref("out", ["shown", "hidden"] as const, "hidden") === "hidden")
-  const toggleOut = () =>
-    setOutHidden((hidden) => {
-      savePref("out", hidden ? "shown" : "hidden")
-      return !hidden
-    })
   const [commentsHidden, setCommentsHidden] = React.useState(() => loadPref("comments", ["shown", "hidden"] as const, "shown") === "hidden")
   const toggleComments = () =>
     setCommentsHidden((hidden) => {
@@ -493,12 +489,14 @@ export function CanvasBoard({
   }, [zoomAt])
 
   const frames = React.useMemo(() => {
-    const kept = outHidden ? state.frames.filter((frame) => frame.verdict !== "out") : state.frames
+    const ordered = [
+      ...state.frames.filter((frame) => frame.verdict !== "out"),
+      ...state.frames.filter((frame) => frame.verdict === "out").map((frame) => ({ ...frame, row: OUT_ROW })),
+    ]
     return resize
-      ? kept.map((frame) => (frame.id === resize.id ? { ...frame, width: resize.width, height: resize.height } : frame))
-      : kept
-  }, [resize, state.frames, outHidden])
-  const outCount = state.frames.filter((frame) => frame.verdict === "out").length
+      ? ordered.map((frame) => (frame.id === resize.id ? { ...frame, width: resize.width, height: resize.height } : frame))
+      : ordered
+  }, [resize, state.frames])
   const baseLayout = React.useMemo(() => layoutFrames(frames), [frames])
   /** The slider's pair: the one chosen, or the first two frames of the selected row (or the first row with two). */
   const defaultPair = React.useCallback(
@@ -2531,15 +2529,6 @@ export function CanvasBoard({
           <FrameCorners weight="bold" />
         </ToolbarButton>
         <ToolbarSeparator />
-        {outCount > 0 && (
-          <ToolbarButton
-            tooltip={outHidden ? `Show ${outCount} out` : "Hide out frames"}
-            pressed={outHidden}
-            onClick={toggleOut}
-          >
-            <X weight="bold" />
-          </ToolbarButton>
-        )}
         <ToolbarButton
           tooltip={commentsHidden ? "Show comments" : "Hide comments"}
           shortcut="⇧C"
