@@ -1995,7 +1995,7 @@ export function CanvasBoard({
             )
           })}
           {/* Above the slider's right side, which stacks over the left one. */}
-          <div className="absolute top-0 left-0 z-[2]">
+          <div className={cn("absolute top-0 left-0 z-[2]", commentsHidden && tool !== "draw" && "hidden")}>
           <InkLayer
             strokes={strokes}
             frameById={frameById}
@@ -2530,7 +2530,7 @@ export function CanvasBoard({
         </ToolbarButton>
         <ToolbarSeparator />
         <ToolbarButton
-          tooltip={commentsHidden ? "Show comments" : "Hide comments"}
+          tooltip={commentsHidden ? "Show comments and drawings" : "Hide comments and drawings"}
           shortcut="⇧C"
           pressed={commentsHidden}
           onClick={toggleComments}
