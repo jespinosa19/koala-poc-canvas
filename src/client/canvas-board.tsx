@@ -573,7 +573,10 @@ export function CanvasBoard({
     (frameId: string, url: string | undefined) => {
       const frame = frameById.get(frameId)
       if (!frame) return false
-      return (url ?? pageKey(frame.src)) === pageOf(frame)
+      const page = pageOf(frame)
+      const wanted = url ?? pageKey(frame.src)
+      if (page === FOREIGN_PAGE && isForeignSrc(frame.src)) return wanted === pageKey(frame.src)
+      return wanted === page
     },
     [frameById, pageOf],
   )
