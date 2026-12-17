@@ -43,6 +43,7 @@ The flow of a round:
 4. **Canvas, as each passes** → a PASS goes on the canvas right away with `koala-poc-canvas add` (by you, the lead), the reviewer's one-line verdict in `--note`. The first direction should land minutes after the builders start, not after the slowest one.
 5. **Fix loop** → each FIX goes back to *that* builder (SendMessage to the same agent, so it keeps its context) with the reviewer's exact words, then to the reviewer again; the others keep landing meanwhile. At most two loops: if a variant still fails, drop it and tell the owner why.
 6. **Set check** → once every variant has landed or been dropped, ask the reviewer for the set verdict (are they really different ideas?). If two collapse into one, rework the weaker one and `update` its frame; never hold the others back for it.
+7. **Snapshots** → once the round is up, `koala-poc-canvas freeze --live --row <row>`. The frames stay live, but the canvas only keeps a page loaded near the view and shows the picture when a frame is far or small (the overview), so a canvas with many rounds stays fast. Run it again after an `update` changes a frame's look.
 
 **Layout rounds** may skip the reviewer: the builder's own `check` (status 200, no errors) plus your one look at its screenshot is enough to `add`, because the owner is judging structure and a rough edge does not change the comparison. Keep the reviewer for visual rounds, `mix` and anything the owner will choose from to ship.
 

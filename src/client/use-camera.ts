@@ -8,6 +8,8 @@ import { clampZoom, gridStep, wheelDelta, zoomFactor, type Camera } from "./came
 
 const flyEase = cubicBezier(easingPoints.inOut)
 const SETTLE = 0.28
+/** How long after its last move the camera counts as still. */
+const STILL = 160
 
 export function useCamera(viewportRef: React.RefObject<HTMLDivElement | null>, initial: Camera) {
   const [camera, setCamera] = React.useState<Camera>(initial)
@@ -15,10 +17,25 @@ export function useCamera(viewportRef: React.RefObject<HTMLDivElement | null>, i
   const zoomTarget = React.useRef<{ lz: number; sx: number; sy: number; wx: number; wy: number } | null>(null)
   const fly = React.useRef<{ from: Camera; to: Camera; start: number; length: number } | null>(null)
   const frame = React.useRef<number | null>(null)
+  // While the camera moves, the layer keeps the picture it has and only the compositor scales it:
+  // the frames' pages repaint once, when it stops, not on every step of a zoom.
+  const [moving, setMoving] = React.useState(false)
+  const movingRef = React.useRef(false)
+  const still = React.useRef<number | null>(null)
 
   const commit = React.useCallback((next: Camera) => {
     cameraRef.current = next
     setCamera(next)
+    if (!movingRef.current) {
+      movingRef.current = true
+      setMoving(true)
+    }
+    if (still.current != null) window.clearTimeout(still.current)
+    still.current = window.setTimeout(() => {
+      still.current = null
+      movingRef.current = false
+      setMoving(false)
+    }, STILL)
   }, [])
 
   const tickRef = React.useRef<() => void>(() => {})
@@ -154,6 +171,7 @@ export function useCamera(viewportRef: React.RefObject<HTMLDivElement | null>, i
   React.useEffect(
     () => () => {
       if (frame.current != null) cancelAnimationFrame(frame.current)
+      if (still.current != null) window.clearTimeout(still.current)
     },
     [],
   )
@@ -163,5 +181,5 @@ export function useCamera(viewportRef: React.RefObject<HTMLDivElement | null>, i
     [],
   )
 
-  return { camera, cameraRef, zoomAt, zoomBy, panBy, flyTo, zoomTargetValue, grid: gridStep(camera.z) }
+  return { camera, cameraRef, moving, zoomAt, zoomBy, panBy, flyTo, zoomTargetValue, grid: gridStep(camera.z) }
 }

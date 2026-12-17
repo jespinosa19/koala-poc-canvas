@@ -49,6 +49,7 @@ import {
   ToolbarToggleItem,
   EmptyNote,
 } from "./canvas-toolbar"
+import { useLiveFrames } from "./use-live-frames"
 import { toast } from "@/components/ui/toast"
 
 import {
@@ -243,6 +244,7 @@ const FrameView = React.memo(function FrameView({
   clip,
   above = false,
   down = false,
+  parked = false,
   onRetry,
   onFrameLoad,
   onHover,
@@ -262,6 +264,8 @@ const FrameView = React.memo(function FrameView({
   above?: boolean
   /** Its server doesn't answer: a placeholder (or its snapshot) instead of a black page. */
   down?: boolean
+  /** Far from the view (or tiny with a snapshot): no page, its snapshot or the bare ground instead. */
+  parked?: boolean
   onRetry?: (id: string) => void
   onFrameLoad: (id: string, element: HTMLIFrameElement) => void
   onHover: (id: string, inside: boolean) => void
@@ -284,6 +288,11 @@ const FrameView = React.memo(function FrameView({
       {frame.kind === "image" ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={frame.src} alt={frame.title} draggable={false} className="block size-full object-cover object-top" />
+      ) : parked ? (
+        frame.snapshot && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={frame.snapshot.src} alt={frame.title} draggable={false} className="block size-full object-cover object-top" />
+        )
       ) : (
         <iframe
           key={reloadKey}
@@ -483,7 +492,7 @@ export function CanvasBoard({
   }, [])
   React.useEffect(() => () => window.clearTimeout(armTimer.current), [])
 
-  const { camera, cameraRef, zoomAt, zoomBy, panBy, flyTo, zoomTargetValue, grid } = useCamera(viewportRef, { x: 0, y: 0, z: 0.25 })
+  const { camera, cameraRef, moving, zoomAt, zoomBy, panBy, flyTo, zoomTargetValue, grid } = useCamera(viewportRef, { x: 0, y: 0, z: 0.25 })
   React.useEffect(() => {
     zoomAtRef.current = zoomAt
   }, [zoomAt])
@@ -1811,6 +1820,46 @@ export function CanvasBoard({
     const holder = [...frameEls.current].find(([, element]) => element === active)?.[0]
     if (!interactiveKey || (active instanceof HTMLIFrameElement && (!holder || !live.has(holder)))) reclaimFocus()
   }, [interactiveKey])
+  // Only the frames near the view hold a page; one the owner works in or navigated never parks.
+  const pinnedFrames = [
+    ...interactiveIds,
+    ...(focused ? [focused] : []),
+    ...(selected ? [selected] : []),
+    ...group,
+    ...(resize ? [resize.id] : []),
+    ...(mode === "slider" && pair ? pair : []),
+    ...layout.frames.filter((frame) => driftedOf(frame)).map((frame) => frame.id),
+  ]
+  const { live: liveFrames, loaded: frameLoaded } = useLiveFrames({
+    frames: layout.frames,
+    camera,
+    view,
+    pinned: [...new Set(pinnedFrames)].sort(),
+    hold: mode !== "canvas",
+    moving,
+  })
+  React.useEffect(() => {
+    // A parked frame's page is gone: drop its listeners and the scroll its pins were placed on.
+    const parked = [...frameEls.current.keys()].filter((id) => !liveFrames.has(id))
+    if (!parked.length) return
+    for (const id of parked) {
+      frameCleanups.current.get(id)?.()
+      frameCleanups.current.delete(id)
+      frameEls.current.delete(id)
+    }
+    setScrolls((prev) => {
+      const next = { ...prev }
+      for (const id of parked) delete next[id]
+      return next
+    })
+  }, [liveFrames])
+  const onLiveFrameLoad = React.useCallback(
+    (id: string, element: HTMLIFrameElement) => {
+      frameLoaded(id)
+      onFrameLoad(id, element)
+    },
+    [frameLoaded, onFrameLoad],
+  )
   const ownsScrollKey = mode === "slider" && pair ? pair.join(" ") : (focused ?? "")
   React.useLayoutEffect(() => {
     ownsScrollRef.current = new Set(ownsScrollKey ? ownsScrollKey.split(" ") : [])
@@ -1948,7 +1997,7 @@ export function CanvasBoard({
       >
         <div
           className="absolute top-0 left-0 origin-top-left"
-          style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${z})` }}
+          style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${z})`, willChange: moving ? "transform" : undefined }}
         >
           {layout.frames.map((frame) => {
             // Live: the page under the pointer takes the clicks. A focused frame always; a selected one
@@ -1971,6 +2020,7 @@ export function CanvasBoard({
                 hidden={!shownIn(frame.id)}
                 above={side === 1}
                 down={Boolean(down[frame.id])}
+                parked={frame.kind !== "image" && !liveFrames.has(frame.id)}
                 onRetry={retryFrame}
                 clip={
                   side === 0
@@ -1981,7 +2031,7 @@ export function CanvasBoard({
                 }
                 lifted={selected === frame.id || group.includes(frame.id)}
                 reloadKey={reloadKeys[frame.id] ?? 0}
-                onFrameLoad={onFrameLoad}
+                onFrameLoad={onLiveFrameLoad}
                 onHover={onHover}
                 shield={
                   <div
