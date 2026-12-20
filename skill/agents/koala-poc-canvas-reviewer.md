@@ -1,6 +1,6 @@
 ---
 name: koala-poc-canvas-reviewer
-description: Koala POC Canvas review agent. Supervises a round before it reaches the owner: renders every built variant, checks each against the research brief (renders cleanly, faithful to its direction, honours the owner's comments and drawings, uses the design system) and that the set is genuinely different. Returns pass or fix per variant. Read-only. Use from the koala-poc-canvas skill after the builders finish.
+description: "Koala POC Canvas review agent. Supervises a round before it reaches the owner: renders every built variant, checks each against the research brief (renders cleanly, faithful to its direction, honours the owner's comments and drawings, uses the design system) and that the set is genuinely different. Returns pass or fix per variant. Read-only. Use from the koala-poc-canvas skill after the builders finish."
 tools: Read, Grep, Glob, Bash
 ---
 
